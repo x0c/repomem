@@ -1,92 +1,91 @@
-**语言：** [English](README.md) | 简体中文
+# repomem
 
-# agent-doc-skills
+[English README](README.md)
 
-**别再让你的 coding agent 每个会话都从零开始重新认识你的仓库。**
+**语言无关的代码仓库记忆 CLI 与 Agent Skills 套件**，适用于 Claude Code、Codex、Cursor、Windsurf、Pi 等编程 Agent。
 
-一组轻量的 Agent Skills（`doc-init`、`doc-update`、`doc-compact`），支持 **Claude Code**、**Codex CLI**、**Cursor** 和 **OpenCode**。它负责构建并维护可导航、省 token 的项目知识库。
+`repomem` 将陌生代码库转化为经过验证的渐进式披露记忆层（`AGENTS.md` + `docs/domains/**` + `docs/.repomem-manifest.json`），在日常开发中持续同步决策与踩坑记录，并在项目中后期进行结构化治理——**零外部 Python 依赖**，**零框架专用适配器**。
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![skills.sh](https://skills.sh/b/x0c/agent-doc-skills)](https://skills.sh/x0c/agent-doc-skills)
+## 三个正交 Skill + 一个确定性 CLI
 
----
+| 组件 | 生命周期阶段 | 核心职责 |
+| :--- | :--- | :--- |
+| **`repomem-xray`** | **0 → 1 逆向建档与增量刷新** | 基于 Git 变更情报、隐性共变聚类与真实 `file:line` 锚点，将陌生或大型仓库沉淀为渐进式披露记忆卡片（`AGENTS.md`、`docs/domains/**`）；后续通过 `repomem drift` 增量刷新过期卡片。 |
+| **`repomem-sync`** | **会话中 / 结束前沉淀** | 捕获开发过程中的架构决策、用户纠偏、排障弯路与高频问答；内置跨项目防串台守卫（`corral peers`），每次写入后以 `repomem manifest` + `repomem lint --fix` 闭环校验。 |
+| **`repomem-compact`** | **中后期文档治理** | 拆分超长卡片、合并重复规则、清理过时内容；内置反过度压缩守卫，严禁抹除已验证的不变量、业务红线或 `file:line` 源码指针。 |
+| **`bin/repomem`** | **确定性底层引擎** | 纯 Python 3 标准库 CLI（9 个子命令），负责所有机械化的盘点、Git 考古、清单追踪、漂移检测以及 `file:line` / 链接 / 卫生检查。 |
 
-## 为什么用 `agent-doc-skills`？
-
-在日渐增长的代码库上使用 AI 编程助手时，通常会遇到两件事：
-1. **冷启动失忆：** 每个新会话都从零开始。agent 要烧掉大量时间和 token 跑 `grep`、读几十个文件，只为搞懂你的架构。
-2. **指令膨胀：** 你把所有东西都塞进 `CLAUDE.md` 或 `AGENTS.md`。很快它就涨到 5 万+ token，污染上下文窗口，导致模型忽略关键规则。
-
-**`agent-doc-skills` 用渐进式披露同时解决这两个问题：**
-不再把每个文档都塞进每次会话，而是把根目录的 `AGENTS.md` / `CLAUDE.md` 做成一张**精简的路由表**，指向各领域的文档（`docs/`）。agent 只读当前任务真正需要的那一篇。
+## 架构：渐进式披露记忆层
 
 ```text
-你的项目
-├── AGENTS.md / CLAUDE.md       <-- 小入口与路由表（每次都加载）
+repo-root/
+├── AGENTS.md                       # Tier-0 导航入口：关键边界、构建/测试命令、各业务域卡片索引
+├── CLAUDE.md                       # 可选软链或 @AGENTS.md 垫片
 └── docs/
-    ├── architecture.md         <-- 改系统设计时按需加载
-    ├── api-contracts.md        <-- 动接口时按需加载
-    └── testing-standards.md    <-- 写测试时按需加载
+    ├── .repomem-manifest.json      # 机器维护的卡片清单（watched_paths 与 last_verified_sha）
+    └── domains/
+        └── <domain>/
+            ├── overview.md         # 域入口、状态机与关键依赖
+            ├── flows.md            # 核心端到端调用链与已验证的 file:line 锚点
+            └── invariants.md       # 非显性业务规则、并发/安全红线与历史雷区
 ```
 
----
+每条事实陈述都锚定到仓库相对路径的 `path/to/file:line`。`repomem lint` 会自动拦截失效路径、越界行号、漏登记的孤儿文档以及残留的临时草稿目录。
 
-## 安装
+## 快速开始
 
-需要 **Node.js**（装 `skills` CLI 用）和 **Python 3**（跑自带的本地盘点 / 链接检查辅助脚本用）。
+### 1. 安装 Agent Skills
+
+使用 Skills CLI 一键全局安装三个 Skill：
 
 ```bash
-npx skills add x0c/agent-doc-skills -g
+npx skills add x0c/repomem -g
 ```
 
-装完后新开一个 agent 会话，让宿主加载 `doc-init`、`doc-update` 和 `doc-compact`。
+或按需选择安装：
 
-> **提示：** 要在多个编程助手之间管理 skills？用 **[agentsync](https://github.com/x0c/agentsync)** 把 `~/.config/agentsync/skills/` 自动同步到 Claude Code、Cursor、Codex 等 15+ 个工具。
-
----
-
-## 快速上手与工作流
-
-直接在 coding agent 会话里用人话调用这些 skill：
-
-| Skill | 什么时候用 | 在 agent 里输入的示例 |
-| :--- | :--- | :--- |
-| **`doc-init`** | **第 1 天 / 新仓库：** 从现有代码、README 和配置引导建立可导航的项目文档，或升级全局文档治理契约。 | `使用 doc-init，根据这个项目现有的权威资料建立文档体系。` |
-| **`doc-update`** | **日常开发：** 完成功能或修完 bug 后，把可复用的发现和架构决策沉淀到对应的文档里。 | `使用 doc-update，把这次任务的可复用发现记录到对应的文档里。` |
-| **`doc-compact`** | **清理 / 审计：** 无损压缩臃肿文档（保留硬规则、数字和例外），并修复坏掉的 Markdown 链接。 | `使用 doc-compact，审计并压缩这个项目的文档。` |
-
-### 只读审计模式
-
-想先看看 `doc-compact` 能发现什么、再决定动不动文件？要一次只读审计：
-
-```text
-使用 doc-compact 审计这个项目的文档，不要修改文件。
+```bash
+npx skills add x0c/repomem -g --skill repomem-xray repomem-sync repomem-compact
 ```
 
----
+### 2. 将 `repomem` CLI 加入 `PATH`
 
-## 原理与安全保证
+克隆本仓库并软链 `bin/repomem`（仅需 Python 3.9+，无需 `pip install`）：
 
-和泛泛的“总结一下这个仓库”提示词不同，`agent-doc-skills` 把结构化的 agent 执行流程和确定性的 Python 辅助脚本结合起来：
+```bash
+git clone git@github.com:x0c/repomem.git ~/.local/share/repomem
+mkdir -p ~/.local/bin
+ln -sf ~/.local/share/repomem/bin/repomem ~/.local/bin/repomem
+repomem --version
+```
 
-- **基于证据，不编造规格：** 自带辅助脚本先扫描仓库结构、Git 历史、代码信号和 Markdown 链接。缺证据就明确报告缺口，不会现编文档。
-- **无损压缩（`doc-compact`）：** 保留确切的作用域、例外、数值阈值、证据和机器解析标记，只去掉废话。
-- **安全的全局预设注入：** `doc-init` 探测真实存在的全局指令文件，保留你已有的自定义指令和相邻托管块。
-- **不擅自拉起后台子代理：** skill 默认直接在你的主会话里执行，遵守宿主的权限和模型策略。
+## CLI 命令速查
 
----
-
-## 🧩 AI 编程工具链里的相关工具
-
-如果你每天在多个 AI 编程助手之间切换，看看这套本地优先工具链的其余部分：
-
-| 仓库 | 说明 |
+| 命令 | 作用 |
 | :--- | :--- |
-| **[corral](https://github.com/corral-dev/corral)** | 在终端会话管理器里并排跑 Claude Code、Codex、OpenCode、Cursor 和 Pi，再从 iPhone 或 Mac 上继续。 |
-| **[subswap](https://github.com/x0c/subswap)** | 查剩余额度，一键切换 Claude Code、Codex、Cursor、Kimi Code 和 OpenCode 的账号，不用反复登录。 |
-| **[agentsync](https://github.com/x0c/agentsync)** | 以一份本地源统一同步 `AGENTS.md`、`CLAUDE.md`、skills 和 MCP 配置到各编程助手。 |
-| **[sesskit](https://github.com/x0c/sesskit)** | 从磁盘解析、导出本地 Claude Code、Codex CLI 和 Cursor 会话记录文件。 |
+| `repomem scout [path]` | 一次快扫：仓库体量、技术栈、入口采样、近期提交与警示注释 |
+| `repomem preflight [path]` | 检查仓库前置状态、已有文档与清单覆盖情况 |
+| `repomem inventory [path]` | 识别模块根目录、共享基础库、构建/CI 钩子及生产/测试代码分布 |
+| `repomem domains [path]` | 基于命名与 Git 共变亲和度（Union-Find）将仓库聚类为业务域 |
+| `repomem trace [path] <query>` | 定位符号定义、调用点与跨模块引用 |
+| `repomem archaeology [path] [scope]` | 挖掘 Git 历史中的高频修复热点、回滚记录、隐性共变文件对与警示注释 |
+| `repomem manifest [path] [--write]` | 扫描 `docs/domains/**` 源码指针并生成/更新 `docs/.repomem-manifest.json` |
+| `repomem drift [path]` | 对比每张卡片的 `watched_paths` 与 `last_verified_sha`，列出过期与新鲜卡片 |
+| `repomem lint [path] [--fix]` | 校验全部 `file:line` 指针、Markdown 链接、清单双向一致性与卫生门禁（`--fix` 自动修复唯一短文件名） |
 
-## 许可证
+> **向后兼容**：若仓库尚无 `docs/.repomem-manifest.json`，`repomem drift` 与 `repomem lint` 会自动兼容读取旧版 `docs/.xray-manifest.json`；运行 `repomem manifest --write` 即可无损迁移至 `docs/.repomem-manifest.json`。
+
+## 跨语言真实仓库实测数据
+
+在 4 种不同技术栈的真实生产仓库上进行了盲测与对照评估：
+
+| 仓库类型 | 规模 | 实测效果 |
+| :--- | :--- | :--- |
+| **Go Monorepo** | 1,786 个文件 | 任务完成率 `0% → 100%`；LLM 轮次 `-50% ~ -78%`；总输入 Token `-68% ~ -70%`；非缓存输入 Token `-75%` |
+| **Java 多模块 PaaS** | 8,032 个文件 | `0` 行号幻觉；独立挖出动态分表、PostgreSQL 冲突重试、隔离规则与 Outbox 不变量 |
+| **Vue 3 + TypeScript 微前端** | 多应用工作区 | 总耗时 `-46.3%`；工具调用次数 `-55.9%`；总输入 Token `-51.4%` |
+| **C# / .NET 6 支付中心** | 2,861 个文件、33 个 `.csproj`、近乎零文档 | 预验证 Git 历史雷区召回率 `9/9 (100%)`；`10/10` 精确 `file:line` 抽检通过；额外挖出 7+ 条生产安全与一致性红线（`lint PASSED`，`drift 23/23 fresh`） |
+
+## 开源协议
 
 [MIT](LICENSE)
