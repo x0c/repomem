@@ -1,91 +1,90 @@
-**Languages:** English | [简体中文](README.zh-CN.md)
+# repomem
 
-# agent-doc-skills
+[中文文档](README.zh-CN.md)
 
-**Stop paying your coding agent to rediscover your repository every session.**
+**Language-agnostic repository memory CLI & Agent Skills suite** for coding agents (Claude Code, Codex, Cursor, Windsurf, Pi, etc.).
 
-A lightweight set of Agent Skills (`doc-init`, `doc-update`, `doc-compact`) for **Claude Code**, **Codex CLI**, **Cursor**, and **OpenCode**. It builds and maintains a navigable, token-efficient project knowledge base.
+`repomem` turns an unfamiliar codebase into a verified, progressive-disclosure memory layer (`AGENTS.md` + `docs/domains/**` + `docs/.repomem-manifest.json`), keeps it in sync as you work, and compacts it as the project matures—with **zero external Python dependencies** and **zero framework-specific adapters**.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![skills.sh](https://skills.sh/b/x0c/agent-doc-skills)](https://skills.sh/x0c/agent-doc-skills)
+## Three Orthogonal Skills + One Deterministic CLI
 
----
+| Component | Lifecycle Stage | What It Does |
+| :--- | :--- | :--- |
+| **`repomem-xray`** | **0 → 1 & Drift Refresh** | Reverse-engineers unfamiliar or large repos into progressive-disclosure memory cards (`AGENTS.md`, `docs/domains/**`) using Git change intelligence, co-change clustering, and verified `file:line` pointers. Re-runs incrementally via `repomem drift`. |
+| **`repomem-sync`** | **In-Session & Close-Out** | Captures hard-won decisions, user corrections, troubleshooting detours, and recurring Q&A during active development. Enforces a `corral peers` guard for sibling projects and closes every edit with `repomem manifest` + `repomem lint --fix`. |
+| **`repomem-compact`** | **Mid / Late-Stage Governance** | Splits oversized cards, deduplicates overlapping rules, and retires obsolete notes—protected by an anti-over-compression guard that forbids erasing verified invariants, red lines, or `file:line` anchors. |
+| **`bin/repomem`** | **Deterministic Guardrail** | Pure Python 3 stdlib CLI (9 subcommands) that handles all mechanical indexing, Git archaeology, manifest tracking, drift detection, and `file:line` / link / hygiene linting. |
 
-## Why `agent-doc-skills`?
-
-When working with AI coding agents on a growing codebase, two things usually happen:
-1. **Cold-start amnesia:** Every new session starts from zero. The agent burns time and tokens running `grep` and reading dozens of files just to understand your architecture.
-2. **Instruction bloat:** You dump everything into `CLAUDE.md` or `AGENTS.md`. Soon it hits 50k+ tokens, polluting the context window and causing the model to ignore critical rules.
-
-**`agent-doc-skills` solves both with progressive disclosure:**
-Instead of loading every document into every conversation, it keeps your root `AGENTS.md` / `CLAUDE.md` as a **compact routing map** pointing to domain-specific docs (`docs/`). The agent only reads the exact document it needs for the current task.
+## Architecture: Progressive Disclosure
 
 ```text
-Your Project
-├── AGENTS.md / CLAUDE.md       <-- Small entrypoint & routing table (always loaded)
+repo-root/
+├── AGENTS.md                       # Tier-0 router: key boundaries, build/test, links to domain cards
+├── CLAUDE.md                       # Optional symlink or @AGENTS.md shim
 └── docs/
-    ├── architecture.md         <-- Loaded on-demand when changing system design
-    ├── api-contracts.md        <-- Loaded on-demand when touching endpoints
-    └── testing-standards.md    <-- Loaded on-demand when writing tests
+    ├── .repomem-manifest.json      # Machine-tracked watched_paths & last_verified_sha per card
+    └── domains/
+        └── <domain>/
+            ├── overview.md         # Domain entry points, state machines, key dependencies
+            ├── flows.md            # Core end-to-end call chains with verified file:line pointers
+            └── invariants.md       # Non-obvious business rules, concurrency/security red lines, landmines
 ```
 
----
+Every factual claim is anchored to a verified repo-relative `path/to/file:line` pointer. `repomem lint` fails on dead paths, out-of-range lines, unbackticked broken pointers, orphan docs missing from the manifest, and leftover scratch notes.
 
-## Install
+## Quick Start
 
-Requires **Node.js** (for the `skills` CLI) and **Python 3** (for the bundled local inventory/link-checking helpers).
+### 1. Install the Agent Skills
+
+Install all three skills globally via the Skills CLI:
 
 ```bash
-npx skills add x0c/agent-doc-skills -g
+npx skills add x0c/repomem -g
 ```
 
-Start a new agent conversation after installation so your host picks up `doc-init`, `doc-update`, and `doc-compact`.
+Or install selectively:
 
-> **Tip:** Managing skills across multiple coding agents? Use **[agentsync](https://github.com/x0c/agentsync)** to sync `~/.config/agentsync/skills/` across Claude Code, Cursor, Codex, and 15+ other tools automatically.
-
----
-
-## Quick Start & Workflows
-
-You invoke these skills in plain language inside your coding agent session:
-
-| Skill | When to use it | Example prompt to type in your agent |
-| :--- | :--- | :--- |
-| **`doc-init`** | **Day 1 / New repo:** Bootstrap navigable project docs from existing code, READMEs, and configs, or upgrade the global documentation contract. | `Use doc-init to establish documentation for this project from its existing authorities.` |
-| **`doc-update`** | **Daily dev:** After finishing a feature or bugfix, persist reusable findings and architectural decisions into the right owning doc. | `Use doc-update to record this task's reusable findings in their owning documents.` |
-| **`doc-compact`** | **Cleanup / Audit:** Compress bloated docs without losing hard rules, numbers, or exceptions, and repair broken Markdown links. | `Use doc-compact to audit and compress this project's documentation.` |
-
-### Read-Only Audit Mode
-
-Want to see what `doc-compact` finds before it touches any file? Ask for a read-only audit:
-
-```text
-Use doc-compact to audit this project's documentation without changing files.
+```bash
+npx skills add x0c/repomem -g --skill repomem-xray repomem-sync repomem-compact
 ```
 
----
+### 2. Put the `repomem` CLI on your `PATH`
 
-## How It Works & Safety Guarantees
+Clone this repository locally and symlink `bin/repomem` (requires Python 3.9+, zero `pip install`):
 
-Unlike generic "summarize this repo" prompts, `agent-doc-skills` pairs structured agent procedures with deterministic Python helper scripts:
+```bash
+git clone git@github.com:x0c/repomem.git ~/.local/share/repomem
+mkdir -p ~/.local/bin
+ln -sf ~/.local/share/repomem/bin/repomem ~/.local/bin/repomem
+repomem --version
+```
 
-- **Evidence-based, no hallucinated specs:** Bundled helpers scan your repo inventory, Git history, code signals, and Markdown links first. If evidence is missing, the skill reports the gap instead of inventing documentation.
-- **Lossless compression (`doc-compact`):** Preserves exact scopes, exceptions, numeric thresholds, evidence, and machine-parsed markers while stripping fluff.
-- **Safe global preset injection:** `doc-init` discovers your actual global instruction files and preserves your existing custom instructions and neighboring managed blocks.
-- **No background subagents:** Skills execute directly in your main session and respect your host's permission and model policies.
+## CLI Reference
 
----
-
-## 🧩 Related Tools in the AI Coding Suite
-
-If you run multiple AI coding agents daily, check out the rest of the local-first toolkit:
-
-| Repository | Description |
+| Command | Purpose |
 | :--- | :--- |
-| **[corral](https://github.com/corral-dev/corral)** | Run Claude Code, Codex, OpenCode, Cursor & Pi side-by-side in a terminal session manager, then continue from iPhone or Mac. |
-| **[subswap](https://github.com/x0c/subswap)** | Check remaining quota and switch Claude Code, Codex, Cursor, Kimi Code & OpenCode accounts without logging out. |
-| **[agentsync](https://github.com/x0c/agentsync)** | Sync `AGENTS.md`, `CLAUDE.md`, skills, and MCP configs across coding agents from one local source of truth. |
-| **[sesskit](https://github.com/x0c/sesskit)** | Parse and export local Claude Code, Codex CLI, and Cursor session transcript files from disk. |
+| `repomem scout [path]` | Fast 1-shot recon: repo size, stack, entry points, recent commits, warning comments |
+| `repomem preflight [path]` | Check repo readiness, existing docs, and manifest state |
+| `repomem inventory [path]` | Module roots, shared libraries, build/CI hooks, production vs. test census |
+| `repomem domains [path]` | Cluster codebase into business domains via naming + Git co-change affinity (Union-Find) |
+| `repomem trace [path] <query>` | Locate symbol definitions, call sites, and cross-module references |
+| `repomem archaeology [path] [scope]` | Mine Git history for fix-heavy hotspots, reverts, hidden co-change pairs, and warning comments |
+| `repomem manifest [path] [--write]` | Scan `docs/domains/**` pointers and generate/update `docs/.repomem-manifest.json` |
+| `repomem drift [path]` | Diff each card's `watched_paths` against `last_verified_sha` to list stale vs. fresh cards |
+| `repomem lint [path] [--fix]` | Verify all `file:line` pointers, Markdown links, manifest bidirectionality, and doc hygiene (`--fix` auto-repairs unique bare filenames) |
+
+> **Backward Compatibility**: `repomem drift` and `repomem lint` automatically fall back to reading legacy `docs/.xray-manifest.json` if `docs/.repomem-manifest.json` does not yet exist. Running `repomem manifest --write` migrates cleanly to `docs/.repomem-manifest.json`.
+
+## Verified Cross-Language Benchmarks
+
+Evaluated on real production repositories across 4 languages/ecosystems:
+
+| Codebase Type | Scale | Measured Impact |
+| :--- | :--- | :--- |
+| **Go Monorepo** | 1,786 files | Task completion `0% → 100%`; LLM turns `-50% to -78%`; total input tokens `-68% to -70%`; uncached input tokens `-75%` |
+| **Java Multi-Module PaaS** | 8,032 files | `0` line-number hallucinations; independently surfaced dynamic sharding, PostgreSQL conflict retry, isolation rules, and outbox invariants |
+| **Vue 3 + TypeScript Micro-Frontend** | Multi-app workspace | `-46.3%` elapsed time; `-55.9%` tool calls; `-51.4%` total input tokens |
+| **C# / .NET 6 Payment Center** | 2,861 files, 33 `.csproj`, ~0 existing docs | `9/9 (100%)` recall of pre-verified Git historical landmines; `10/10` exact `file:line` spot-checks; 7+ additional production security & consistency red lines surfaced (`lint PASSED`, `drift 23/23 fresh`) |
 
 ## License
 
