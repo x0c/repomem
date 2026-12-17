@@ -388,6 +388,51 @@ class TestLintAndDrift(unittest.TestCase):
     def test_version_present(self) -> None:
         self.assertEqual(__version__, "1.0.0")
 
+    def test_cli_no_args_prints_help_and_exits_zero(self) -> None:
+        from contextlib import redirect_stdout
+        import io
+        from repomem.cli import main
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = main([])
+        self.assertEqual(rc, 0)
+        out = buf.getvalue()
+        self.assertIn("Core workflow:", out)
+        self.assertIn("repomem scout", out)
+
+    def test_cli_defaults_repo_to_cwd(self) -> None:
+        from contextlib import redirect_stdout
+        import io
+        import os
+        from repomem.cli import main
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _git(repo, "init")
+            _git(repo, "config", "user.email", "test@example.com")
+            _git(repo, "config", "user.name", "Tester")
+            (repo / "AGENTS.md").write_text("# Demo\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "init")
+
+            prev_cwd = Path.cwd()
+            try:
+                os.chdir(repo)
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc_dry = main(["manifest", "--dry-run"])
+                self.assertEqual(rc_dry, 0)
+                self.assertFalse((repo / "docs/.repomem-manifest.json").exists())
+
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc_lint = main(["lint"])
+                self.assertEqual(rc_lint, 0)
+                self.assertIn("PASSED", buf.getvalue())
+            finally:
+                os.chdir(prev_cwd)
+
 
 if __name__ == "__main__":
     unittest.main()

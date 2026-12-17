@@ -5,29 +5,29 @@ description: Reverse-engineer an unfamiliar or complex codebase into concise, na
 
 # repomem-xray
 
-把陌生或复杂代码库逆向提炼为供 AI Coding Agent 渐进式消费的项目记忆（L0 入口、L1/L2 业务域与横切机制卡片、保鲜清单），或对已有记忆做增量漂移刷新。
+Reverse-engineer an unfamiliar or complex codebase into progressive-disclosure repository memory for AI coding agents (L0 router, L1/L2 domain and cross-cutting mechanism cards, freshness manifest), or incrementally refresh drifted cards.
 
-> 分层路径、行数上限、`repomem` CLI 速查与 `lint` 门禁细则见 [references/doc-templates.md](./references/doc-templates.md)。
+> Tier paths, line caps, CLI quick reference, and `lint` gates: [references/doc-templates.md](./references/doc-templates.md).
 
-## 前置检查与分支路由
+## Preflight & Routing
 
-1. **工具依赖**：优先使用 `PATH` 中的 `repomem` CLI（默认紧凑文本输出，加 `--format json` 取完整 JSON）。若不在 `PATH`，先尝试本仓库或技能同级的 `bin/repomem`；若均不可用，降级为 `rg` 与 `git log` 执行同等测绘，并在交付说明中注明未运行 CLI 门禁。`codebase-memory-mcp` 与 `ast-grep` 为可选增强，缺失不阻断。
-2. **首次建档 vs 增量刷新**：
-   - 若 `docs/.repomem-manifest.json`（或旧版 `docs/.xray-manifest.json`）已存在且任务是检查/同步过期记忆：直接运行 `repomem drift <repo>`，只重挖并更新 `stale_cards` 对应的卡片，随后跑 `repomem manifest <repo>` 与 `repomem lint <repo> --fix` 即可停止，不要推倒重建全仓。
-   - 否则按下方完整流程建档。
+1. **CLI dependency**: Prefer `repomem` on `PATH` (defaults to compact text output; pass `--format json` for full JSON; `[repo]` defaults to `.`). If missing from `PATH`, check a sibling `bin/repomem`; if unavailable, fall back to `rg` and `git log` for equivalent recon, and note in the final summary that deterministic `manifest`/`lint`/`drift` gates did not run because the `repomem` CLI is not installed yet (point the user to the `x0c/repomem` Quick Start). `codebase-memory-mcp` and `ast-grep` are optional accelerators—never block on them.
+2. **Initial build vs. incremental drift refresh**:
+   - If `docs/.repomem-manifest.json` (or legacy `docs/.xray-manifest.json`) already exists and the task is checking or refreshing stale memory: run `repomem drift [repo]`, re-investigate and update only cards listed in `stale_cards`, then run `repomem manifest [repo]` and `repomem lint [repo] --fix` and stop—do not rebuild the entire repo.
+   - Otherwise follow the full 0-to-1 workflow below.
 
-## 首次建档流程（按执行顺序）
+## 0-to-1 Onboarding Workflow (In Order)
 
-1. **一步高维测绘**：主 Agent 运行 `repomem scout <repo>`，单次拿到 `preflight`、`inventory`、`domains`（含 `suggested_domain_groups`）、入口样本与全仓高熵考古。主 Agent 仅基于该情报划定业务域与横切机制，不在派发前深读具体业务实现。
-2. **隔离深挖并直接落盘 L1/L2**：
-   - 仓库规模大且宿主支持 Subagent 时，将全局事实骨架与明确目标路径并行派发给 Subagent；小仓或无 Subagent 宿主则按域顺序直接执行。
-   - 每个执行单元按需调用 `repomem archaeology <repo> --domain <stem[,stem2]>`（或 `--mechanism <name>` / `--path <dir>`）、`repomem trace <repo> --symbol <Symbol>`、`rg` 与 `git`，**直接写入**目标 `docs/domains/<domain>/*.md` 或 `docs/mechanisms/<name>.md`，严禁写 `.repomem-notes/` 中间草稿，最后向主 Agent 返回精简回执（已写路径、Top 红线、跨边界依赖、未解盲区）。
-3. **收敛 L0 与确定性门禁闭环**：
-   - 主 Agent 汇合回执做跨边界对账，写 L0 `AGENTS.md`（局部断口才定向补查）。
-   - 运行 `repomem manifest <repo>` 自动生成 `docs/.repomem-manifest.json`（不手写 JSON）。
-   - 运行 `repomem lint <repo> --fix` 与 `repomem drift <repo>`。`--fix` 自动补全唯一候选简写路径；若仍有报错（多候选、行号越界或超行），必须回读真实源码修正，严禁删指针凑通过。直到 `lint` 返回 `PASSED (errors=0)` 且 `drift` 为 `stale=0` 时停止交付。
+1. **One-shot high-level recon**: Main agent runs `repomem scout [repo]` to get `preflight`, `inventory`, `domains` (with `suggested_domain_groups`), entrypoint samples, and repo-wide archaeology in a single call. Define the target business domains and cross-cutting mechanisms from this output alone—do not deep-read implementation files before partitioning.
+2. **Isolated deep dive, writing L1/L2 directly**:
+   - For large repos when the host supports subagents, dispatch parallel subagents with the global skeleton and explicit target file paths; for small repos or single-agent hosts, work domain-by-domain sequentially.
+   - Each worker uses `repomem archaeology [repo] --domain <stem[,stem2]>` (or `--mechanism <name>` / `--path <dir>`), `repomem trace [repo] --symbol <Symbol>`, `rg`, and `git`, **writing directly** to `docs/domains/<domain>/*.md` or `docs/mechanisms/<name>.md`. Never leave scratch drafts in `.repomem-notes/`. Return a compact receipt (written paths, top invariants, cross-boundary dependencies, open blind spots).
+3. **Converge L0 & deterministic gate closure**:
+   - Reconcile cross-boundary receipts and write L0 `AGENTS.md` (spot-check source only for unresolved gaps).
+   - Run `repomem manifest [repo]` to generate `docs/.repomem-manifest.json` (never hand-write the manifest JSON).
+   - Run `repomem lint [repo] --fix` and `repomem drift [repo]`. `--fix` auto-expands unique bare filename pointers; for any remaining errors (ambiguous paths, out-of-range lines, line-cap overruns), re-read actual source and fix—never delete pointers to force a pass. Stop only when `lint` returns `PASSED (errors=0)` and `drift` reports `stale=0`.
 
-## 写作铁律
+## Writing Rules
 
-- **只写代码里一眼看不出来的认知**：不复述目录树、文件清单或把普通 CRUD 翻译成中文；只沉淀域边界与概念消歧、跨模块真实主干、外部动态编排映射、并发/事务/幂等/权限红线，以及“为什么必须这样”。
-- **证据分层（历史仅作线索，源码决定存活性）**：Git 提交、回滚与共变只用于定位暗线，不能直接当现行结论。凡经当前 `HEAD` 源码核实的硬约束标 `[FACT]` 并附 **repo 根目录起的完整相对路径:行号**（禁止裸文件名或 `.../` 缩写）；无法直接证实的判断标 `[INFERRED]` 并在卡末列“已知盲区”，绝不把未核实线索写成 `[FACT]`。
+- **Capture only non-obvious knowledge**: Never restate directory trees, file listings, or trivial CRUD. Record domain boundaries and disambiguation, true cross-module call chains, external/dynamic orchestration mappings, concurrency/transaction/idempotency/auth red lines, and *why* things must work that way.
+- **Evidence tiering (history is a lead; HEAD source is truth)**: Git commits, reverts, and co-changes locate hidden traps, not current behavior. Tag every hard constraint verified against current `HEAD` source as `[FACT]` with a **full repo-relative `path/to/file:line` pointer** (no bare filenames or `.../` abbreviations). Tag unverified deductions as `[INFERRED]` and list open blind spots at the bottom of the card—never promote an unverified lead to `[FACT]`.
