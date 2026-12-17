@@ -5,30 +5,30 @@ description: Audit, split, deduplicate, and compress bloated or drifting reposit
 
 # repomem-compact
 
-对中后期膨胀、重复或漂移的项目记忆卡片做无损减法、拆分与归档，同时确保不误删任何决定 Agent 行为的红线、边界与例外条款。
+Perform lossless subtraction, splitting, and archiving on bloated, duplicated, or drifting repository memory cards while guaranteeing that no behavior-shaping invariant, boundary, or exception is erased.
 
-> 压缩判据、结构化转换表与五项防漂移/反过度压缩检查细则见 [references/compression-guide.md](./references/compression-guide.md)。
+> Compression criteria, form-conversion patterns, and the five anti-drift / anti-over-compression checks: [references/compression-guide.md](./references/compression-guide.md).
 
-## 1. 先用确定性工具诊断，不盲目删改
+## 1. Diagnose Deterministically First
 
-优先运行 `repomem` CLI（不在 `PATH` 时试同级 `bin/repomem`；均无则用 `wc -l` + `rg` + `git diff` 替代）：
+Prefer `repomem` on `PATH` (or sibling `bin/repomem`; if unavailable, fall back to `wc -l`, `rg`, and `git diff`, and note that installing the `repomem` CLI from `x0c/repomem` enables automated `lint`/`drift` gates):
 
-- 运行 `repomem lint <repo>`：直接锁定超行卡片（`capacity_limit`）、死指针（`dead_pointer_*`）、断链（`broken_link`）、孤儿文档（`unregistered_manifest_doc`）与违规命名/残留草稿。
-- 运行 `repomem drift <repo>`：锁定长期未同步的 `stale_cards`。
-- 若用户只要求“只读审计”，到此输出诊断清单与拆分/去重建议即停止，不改任何文件。
+- Run `repomem lint [repo]` to pinpoint oversized cards (`capacity_limit`), dead pointers (`dead_pointer_*`), broken links (`broken_link`), orphan docs (`unregistered_manifest_doc`), and naming/hygiene violations.
+- Run `repomem drift [repo]` to identify long-unverified `stale_cards`.
+- If the user asked for a read-only audit, report the findings and split/dedup plan and stop without modifying files.
 
-## 2. 卡片级结构减法（动手前读 [compression-guide.md](./references/compression-guide.md)）
+## 2. Card-Level Structural Subtraction (Read [compression-guide.md](./references/compression-guide.md) First)
 
-按以下优先级处理，每删除或改写一段必须通过**“删掉它是否会改变 Agent 的路由、决策或验证动作”**测试：
+Apply in priority order. Every deletion or rewrite must pass the test: **"Would removing this change an agent's routing, decision, or verification action?"**
 
-1. **超行卡片无损拆分**：单卡逼近或超过上限（L0/L1 ≤ 120、L2 ≤ 250）时，先做形态压缩（长段叙述 → `A → B → C` 调用链 / 决策表 / 单行配置注释）；若仍超行，把跨域复用的技术约束抽成 `docs/mechanisms/<name>.md`，或将已退役功能/历史迁移流水移出活性卡片。
-2. **易变事实单一事实源（去重收敛）**：同一阈值、红线或边界在多张卡片重复出现时，只在唯一权威卡保留完整细节，其余卡片提炼为稳定结论或单行指针，避免多点维护漂移。
-3. **发现即修不延期**：压缩过程中发现的错误路径、已删类/方法、断裂链接或重复编号，直接对照当前 `HEAD` 源码当场修清；无法靠源码裁决的业务矛盾标 `[INFERRED]` / 待核实并回报用户，绝不猜测。
-4. **反过度压缩护栏审计（必查）**：对照改前 diff 逐条复核被删句子，严禁误删四类伪装成普通散文的高价值护栏——**反合理化/反豁免条款**、**防越界范围声明**、**跨规则例外豁免**、**生命周期/并发安全护栏**；同时核对标识符、阈值数字、因果链（`因为 A 所以必须 B`）与可执行验证命令是否被泛化丢失。
+1. **Lossless splitting of oversized cards**: When a card approaches or exceeds its cap (L0/L1 <= 120, L2 <= 250), first convert form (prose paragraphs -> `A -> B -> C` call chains, decision tables, or single-line annotated configs). If still over cap, extract cross-domain constraints into `docs/mechanisms/<name>.md` or archive retired features/historical migrations out of active cards.
+2. **Single source of truth for volatile facts**: When the same threshold, red line, or boundary appears in multiple cards, keep full detail in the one authoritative card and replace copies with a stable summary or one-line pointer.
+3. **Fix defects on sight**: Immediately verify and repair wrong paths, deleted symbols, broken links, or duplicate numbering against current `HEAD` source; mark unresolved business contradictions `[INFERRED]` / needs confirmation and report to the user—never guess.
+4. **Anti-over-compression audit (mandatory)**: Review the pre-edit diff line by line to ensure you never strip four high-value guardrails disguised as ordinary prose—**anti-rationalization / anti-waiver clauses**, **anti-scope-creep boundaries**, **cross-rule exceptions**, and **lifecycle/concurrency safety guards**—and verify that exact identifiers, thresholds, causal chains (`because A, must B`), and executable verification commands remain intact.
 
-## 3. 确定性门禁与停止条件
+## 3. Deterministic Gates & Stopping Criteria
 
-1. 运行 `repomem manifest <repo>`、`repomem lint <repo> --fix` 与 `repomem drift <repo>`，确认 `PASSED (errors=0)` 且 `stale=0`（兼容非 `repomem` 结构的旧仓则手动核对全部受影响相对链接与代码锚点）。
-2. 满足以下任一停止条件即结束交付，不做无休止的二次润色：卡片已达最小 Agent 可用密度（再删会逼着 Agent 回头翻代码）、结构化表格/命令占比 > 80%、或全部门禁已通过且无未解实质缺陷。
+1. Run `repomem manifest [repo]`, `repomem lint [repo] --fix`, and `repomem drift [repo]` until `PASSED (errors=0)` and `stale=0` (for legacy non-`repomem` repos, manually verify all affected relative links and code anchors).
+2. Stop as soon as any stopping criterion is met—do not endlessly polish: cards have reached minimum agent-usable density (further cuts would force agents back to raw source), structured tables/commands exceed 80%, or all gates pass with no remaining substantive defects.
 
-最后简明汇报：每张受影响卡片的前后行数变化、拆分/收敛去向、已修异常、以及需用户拍板的未解矛盾。
+Close with a concise summary: before/after line counts per card, split/dedup destinations, repaired defects, and any unresolved contradictions requiring user judgment.

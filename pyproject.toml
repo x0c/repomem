@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "repomem"
+version = "1.0.0"
+description = "Language-agnostic repository memory CLI & Agent Skills suite"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/x0c/repomem"
+Repository = "https://github.com/x0c/repomem"
+
+[project.scripts]
+repomem = "repomem.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["repomem*"]
