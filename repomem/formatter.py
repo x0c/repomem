@@ -67,8 +67,35 @@ def format_inventory(d: dict[str, Any]) -> str:
     lines.append(f"## cbm_graph: available={cbm.get('cbm_available', False)}")
     if cbm.get("cbm_available") and "signals" in cbm:
         for k, v in cbm["signals"].items():
-            lines.append(f"  - {k}: {str(v)[:220]}")
+            lines.append(f"  - {k}: {_format_cbm_signal(v)}")
     return "\n".join(lines)
+
+
+def _format_cbm_signal(val: Any) -> str:
+    """Format CBM graph query results concisely without raw Python dict repr noise."""
+    if isinstance(val, dict):
+        if "error" in val:
+            return f"error: {str(val['error'])[:120]}"
+        rows = val.get("rows") or val.get("results") or val.get("data")
+        if isinstance(rows, list):
+            val = rows
+        else:
+            return ", ".join(f"{k}={v}" for k, v in list(val.items())[:8])[:200]
+    if isinstance(val, list):
+        if not val:
+            return "(none)"
+        items: list[str] = []
+        for row in val[:10]:
+            if isinstance(row, dict):
+                vals = [str(x) for x in row.values() if x is not None]
+                items.append(":".join(vals[:2]) if len(vals) >= 2 else (vals[0] if vals else ""))
+            elif isinstance(row, (list, tuple)):
+                items.append(":".join(str(x) for x in row[:2]))
+            else:
+                items.append(str(row))
+        suffix = f" (+{len(val) - 10} more)" if len(val) > 10 else ""
+        return ", ".join(i for i in items if i) + suffix
+    return str(val)[:200]
 
 
 def format_domains(d: dict[str, Any]) -> str:

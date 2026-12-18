@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .common import run_cmd
+from .common import read_text_auto, run_cmd
 from .freshness import (
     MAX_ANCHORS, anchor_text, bounded_read, digest, git_changed, git_head,
     parse_anchor, proof_metadata, resolve_commit, safe_relative, tracked_bytes, write_manifest,
@@ -174,6 +174,18 @@ def run_manifest(repo: Path, docs_root: Path | None = None, write: bool = True) 
             if old_card and previous.get("schema_version") != "1.1" and not old_card.get("last_verified_sha") and "legacy_base_commit" not in card:
                 card["legacy_base_commit"] = previous.get("base_commit")
             cards.append(card)
+        # Aggregate sibling L2 watched_paths into L1 overview/INDEX cards that have no direct file:line pointers
+        dir_watched: dict[str, set[str]] = {}
+        for c in cards:
+            parent_dir = str(Path(c["doc"]).parent)
+            if c["watched_paths"]:
+                dir_watched.setdefault(parent_dir, set()).update(c["watched_paths"])
+        for c in cards:
+            tier, _ = _line_limit_for(c["doc"])
+            if tier == "L1" and not c["watched_paths"]:
+                parent_dir = str(Path(c["doc"]).parent)
+                if parent_dir in dir_watched:
+                    c["watched_paths"] = sorted(dir_watched[parent_dir])
         if write:
             write_manifest(manifest_path, {"schema_version": "1.1", "base_commit": head_sha, "cards": cards})
     except (OSError, ValueError) as exc:
@@ -350,7 +362,7 @@ def _apply_unique_pointer_fixes(
             continue
         target = cands[0]
         if target not in line_cache:
-            line_cache[target] = len((repo / target).read_text(encoding="utf-8", errors="ignore").splitlines())
+            line_cache[target] = len(read_text_auto(repo / target).splitlines())
         if start_l < 1 or end_l > line_cache[target]:
             continue
         replacements.append((s, e, fpath, target))
@@ -477,7 +489,7 @@ def run_lint(repo: Path, docs_root: Path | None = None, fix: bool = False) -> di
                 errors.append(err_obj)
                 continue
             if fpath not in line_cache:
-                line_cache[fpath] = len(src.read_text(encoding="utf-8", errors="ignore").splitlines())
+                line_cache[fpath] = len(read_text_auto(src).splitlines())
             max_lines = line_cache[fpath]
             if start_l < 1 or end_l > max_lines:
                 errors.append({

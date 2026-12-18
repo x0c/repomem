@@ -11,6 +11,7 @@ from .common import (
     TECH_LAYER_SEGMENTS,
     classify_file,
     detect_module_roots,
+    git_since_arg,
     list_repo_files,
     resolve_module,
     run_cmd,
@@ -38,7 +39,7 @@ GENERIC_STEM_TOKENS = TECH_LAYER_SEGMENTS | {
     "cache", "cached", "redis", "mysql", "sql", "db", "jdbc", "mybatis", "mongo", "es", "mq", "kafka", "rabbit",
     "http", "https", "rest", "feign", "retrofit", "grpc", "rpc", "json", "xml", "csv", "excel", "file",
     "css", "html", "style", "styles", "theme", "icon", "icons", "asset", "assets", "tsdown", "vite", "webpack",
-    "host", "contract", "appconfig",
+    "host", "contract", "appconfig", "assembly", "assemblyinfo", "program", "startup", "bootstrap",
     "plugin", "mall", "biz", "sys", "system", "ext", "extension", "external", "openapi", "open",
     "cms", "admin", "manage", "management", "ops", "op", "operator", "user", "tenant", "project",
     "business", "mapping", "objmapping", "advice", "interface", "definition", "property", "invariant",
@@ -83,10 +84,11 @@ def parse_file_level_git_history(
     max_files_per_commit: int = 20,
 ) -> tuple[Counter[str], list[list[str]], int]:
     """Return (per_file_commits, list_of_commit_prod_file_lists, total_commits_analyzed)."""
+    since_arg = git_since_arg(repo, months)
     rc, out, _ = run_cmd(
         [
             "git", "log",
-            f"--since={months} months ago",
+            since_arg,
             "--no-merges",
             "--name-only",
             "--pretty=format:===COMMIT===",

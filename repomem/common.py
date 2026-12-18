@@ -113,6 +113,45 @@ def run_cmd(
         return 124, exc.stdout or "", f"Command timed out after {timeout}s"
 
 
+from datetime import datetime, timedelta, timezone
+
+
+def read_text_auto(path: Path) -> str:
+    """Read a text file with UTF-8 fast path and GB18030 fallback for legacy repos."""
+    raw = path.read_bytes()
+    for enc in ("utf-8", "gb18030"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def git_since_arg(repo: Path, months: int) -> str:
+    """Anchor a Git lookback window to HEAD's commit date (not wall-clock now) so stalled branches still yield history."""
+    rc, out, _ = run_cmd(["git", "log", "-1", "--format=%ct", "HEAD"], cwd=repo, timeout=10)
+    if rc == 0 and out.strip().isdigit():
+        head_ts = int(out.strip())
+        cutoff = datetime.fromtimestamp(head_ts, tz=timezone.utc) - timedelta(days=months * 30)
+        return f"--since={cutoff.strftime('%Y-%m-%d')}"
+    return f"--since={months} months ago"
+
+
+def same_language_family(ext_a: str, ext_b: str) -> bool:
+    """Check whether two source extensions belong to the same language ecosystem (prevents cross-language test pairing)."""
+    a, b = ext_a.lower(), ext_b.lower()
+    if a == b:
+        return True
+    families = (
+        {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"},
+        {".java", ".kt", ".scala", ".groovy"},
+        {".cs", ".fs", ".vb"},
+        {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"},
+        {".m", ".mm", ".swift"},
+    )
+    return any(a in fam and b in fam for fam in families)
+
+
 def is_test_filename(name: str) -> bool:
     low = name.lower()
     stem = Path(low).stem

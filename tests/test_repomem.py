@@ -433,6 +433,86 @@ class TestLintAndDrift(unittest.TestCase):
             finally:
                 os.chdir(prev_cwd)
 
+    def test_agent_ergonomics_optimizations(self) -> None:
+        import os
+        from repomem.archaeology import git_hotspots, paired_tests_in_scope, scan_warning_comments
+        from repomem.formatter import _format_cbm_signal
+        from repomem.preflight import detect_build_skeleton
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _git(repo, "init")
+            _git(repo, "config", "user.email", "test@example.com")
+            _git(repo, "config", "user.name", "Tester")
+
+            # 1. Nested source/*.sln + subproject detection
+            (repo / "source").mkdir()
+            (repo / "source/Demo.sln").write_text("", encoding="utf-8")
+            (repo / "source/Core").mkdir()
+            (repo / "source/Core/Core.csproj").write_text("<Project/>", encoding="utf-8")
+            skel = detect_build_skeleton(repo)
+            self.assertIn("source/Demo.sln (dotnet)", skel["root_build_files"])
+            self.assertIn("source/Core", skel["top_level_submodules"])
+
+            # 2. GB18030 warning comment decoding + benign bare '回滚' noise filtering
+            gbk_file = repo / "source/Core/CardService.cs"
+            gbk_file.write_bytes(
+                "/// 积分回滚接口\n// 禁止并发修改余额\npublic class CardService {}\n".encode("gb18030")
+            )
+            # 3. Cross-language test file must not pair with C# hotspot
+            (repo / "web/tests").mkdir(parents=True)
+            (repo / "web/tests/cardservice.test.js").write_text("// js test\n", encoding="utf-8")
+            (repo / "source/Core.Tests").mkdir(parents=True)
+            (repo / "source/Core.Tests/CardServiceTests.cs").write_text("// cs test\n", encoding="utf-8")
+
+            # 4. Stalled branch commit dated 2 years ago must still be returned by HEAD-anchored window
+            old_env = os.environ.copy()
+            old_env["GIT_AUTHOR_DATE"] = "2024-01-15T10:00:00+0000"
+            old_env["GIT_COMMITTER_DATE"] = "2024-01-15T10:00:00+0000"
+            _git(repo, "add", ".")
+            subprocess.run(
+                ["git", "commit", "-m", "fix: guard card balance"],
+                cwd=str(repo),
+                env=old_env,
+                capture_output=True,
+                check=True,
+            )
+
+            hotspots = git_hotspots(repo, months=6)
+            self.assertTrue(any(h["file"] == "source/Core/CardService.cs" for h in hotspots))
+
+            warns = scan_warning_comments(repo, allowed_files={"source/Core/CardService.cs"})
+            self.assertEqual(len(warns), 1)
+            self.assertIn("禁止并发修改余额", warns[0]["text"])
+            self.assertNotIn("积分回滚", warns[0]["text"])
+
+            paired = paired_tests_in_scope(repo, [{"file": "source/Core/CardService.cs", "commits": 1}])
+            self.assertEqual(paired.get("CardService"), ["source/Core.Tests/CardServiceTests.cs"])
+
+            # 5. L1 overview.md aggregates sibling L2 watched_paths so drift does not miss changes
+            dom = repo / "docs/domains/card"
+            dom.mkdir(parents=True)
+            (dom / "overview.md").write_text("# Card Overview\n- [Invariants](invariants.md)\n", encoding="utf-8")
+            (dom / "invariants.md").write_text(
+                "# Invariants\n- [FACT] `source/Core/CardService.cs:2`\n", encoding="utf-8"
+            )
+            man = run_manifest(repo, repo, write=True)
+            self.assertEqual(man["empty_watched_cards"], [])
+            manifest_data = json.loads((repo / "docs/.repomem-manifest.json").read_text(encoding="utf-8"))
+            overview_entry = next(c for c in manifest_data["cards"] if c["doc"] == "docs/domains/card/overview.md")
+            self.assertEqual(overview_entry["watched_paths"], ["source/Core/CardService.cs"])
+            gbk_file.write_bytes(
+                "/// 积分回滚接口\n// 禁止并发修改余额\npublic class CardService { int x; }\n".encode("gb18030")
+            )
+            drift = run_drift(repo, repo)
+            stale_docs = {c["doc"] for c in drift["stale_cards"]}
+            self.assertIn("docs/domains/card/overview.md", stale_docs)
+            self.assertIn("docs/domains/card/invariants.md", stale_docs)
+
+            # 6. Clean CBM signal formatting
+            formatted = _format_cbm_signal({"rows": [{"decorator": "Service", "cnt": 12}]})
+            self.assertEqual(formatted, "Service:12")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -53,18 +53,29 @@ def detect_build_skeleton(repo: Path) -> dict[str, Any]:
         if (repo / name).exists():
             root_markers.append(f"{name} ({kind})")
 
+    wrapper_dirs = {"src", "source", "packages", "apps", "modules", "services"}
     for p in repo.iterdir():
         if p.is_file() and p.suffix.lower() in {".sln", ".csproj"}:
             root_markers.append(f"{p.name} (dotnet)")
         elif p.is_dir() and p.name not in IGNORED_DIRS and not p.name.startswith("."):
-            if any((p / m).exists() for m in BUILD_MARKERS) or any(
+            has_root_manifest = any((p / m).exists() for m in BUILD_MARKERS) or any(
                 child.suffix.lower() == ".csproj" for child in p.iterdir() if child.is_file()
-            ):
+            )
+            if has_root_manifest:
                 submodules.append(p.name)
+            elif p.name.lower() in wrapper_dirs:
+                for child in p.iterdir():
+                    if child.is_file() and child.suffix.lower() in {".sln", ".csproj"}:
+                        root_markers.append(f"{p.name}/{child.name} (dotnet)")
+                    elif child.is_dir() and child.name not in IGNORED_DIRS and not child.name.startswith("."):
+                        if any((child / m).exists() for m in BUILD_MARKERS) or any(
+                            gc.suffix.lower() == ".csproj" for gc in child.iterdir() if gc.is_file()
+                        ):
+                            submodules.append(f"{p.name}/{child.name}")
 
     return {
         "root_build_files": sorted(set(root_markers)),
-        "top_level_submodules": sorted(submodules),
+        "top_level_submodules": sorted(set(submodules)),
     }
 
 
