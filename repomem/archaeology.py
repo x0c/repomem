@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from .common import classify_file, list_repo_files, run_cmd, which_tool
+from .common import classify_file, git_since_arg, list_repo_files, read_text_auto, run_cmd, same_language_family, which_tool
 from .domains import resolve_domain_files
 from .inventory import resolve_mechanism_files
 
@@ -28,11 +28,12 @@ COCHANGE_IGNORE_EXTS = {
     ".png", ".jpg", ".jpeg", ".gif", ".svg", ".pdf", ".zip", ".gz",
 }
 
-# High-signal invariant/warning markers (excluding noisy bare nouns like '幂等' that flood field Javadocs)
+# High-signal invariant/warning markers (excluding noisy bare nouns like '幂等' or bare '回滚' that flood Javadocs)
 WARNING_COMMENT_PATTERN = (
     r"(FIXME|HACK|WORKAROUND|DO NOT|MUST NOT|CAUTION|WARNING|IMPORTANT:|INVARIANT|"
-    r"不要|禁止|严禁|切勿|注意：|坑|竞态|死锁|不能删除|兜底|回滚|防死锁|防重入|防复活|fail-fast)"
+    r"不要|禁止|严禁|切勿|注意：|坑|竞态|死锁|不能删除|兜底|强制回滚|禁止回滚|回滚失败|事务回滚|防回滚|防死锁|防重入|防复活|fail-fast)"
 )
+WARNING_COMMENT_RE = re.compile(WARNING_COMMENT_PATTERN, re.IGNORECASE)
 
 # Universal, language-agnostic architectural role patterns for domain/mechanism structural census
 ROLE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -76,7 +77,7 @@ def git_hotspots(
     allowed_files: set[str] | None = None,
     top_n: int = 25,
 ) -> list[dict[str, Any]]:
-    cmd = ["git", "log", f"--since={months} months ago", "--no-merges", "--name-only", "--pretty=format:"]
+    cmd = ["git", "log", git_since_arg(repo, months), "--no-merges", "--name-only", "--pretty=format:"]
     if scope_path:
         cmd.extend(["--", scope_path])
     rc, out, _ = run_cmd(cmd, cwd=repo, timeout=25)
@@ -102,10 +103,11 @@ def git_fix_archaeology(
     allowed_files: set[str] | None = None,
     limit: int = 35,
 ) -> list[dict[str, Any]]:
+    since_arg = git_since_arg(repo, months)
     if allowed_files is not None:
         cmd = [
             "git", "log",
-            f"--since={months} months ago",
+            since_arg,
             "--no-merges",
             "--name-only",
             "--date=short",
@@ -133,7 +135,7 @@ def git_fix_archaeology(
 
     cmd = [
         "git", "log",
-        f"--since={months} months ago",
+        since_arg,
         "--no-merges",
         "--date=short",
         "--pretty=format:%h\t%ad\t%s",
@@ -168,7 +170,7 @@ def git_change_intelligence(
     cmd = [
         "git", "log",
         f"-n{max_commits}",
-        f"--since={months} months ago",
+        git_since_arg(repo, months),
         "--no-merges",
         "--name-only",
         "--date=short",
@@ -280,61 +282,101 @@ def scan_warning_comments(
     limit: int = 50,
     max_per_file: int = 2,
 ) -> list[dict[str, Any]]:
-    """Scan production source files for explicit invariant/warning comments with per-file dedup."""
+    """Scan production source files for explicit invariant/warning comments with GB18030 fallback and per-file dedup."""
     target = scope_path or "."
     rg_bin = which_tool("rg")
     hits: list[dict[str, Any]] = []
     per_file: Counter[str] = Counter()
+    comment_tokens = ("//", "/*", "*", "#", "--", "///", '"""')
 
-    if rg_bin:
-        rc, out, _ = run_cmd(
-            [
-                rg_bin,
-                "--no-heading",
-                "--with-filename",
-                "--line-number",
-                "-i",
-                WARNING_COMMENT_PATTERN,
-                target,
-            ],
-            cwd=repo,
-            timeout=25,
-        )
-        if rc in (0, 1):
-            for line in out.splitlines():
-                parts = line.split(":", 2)
-                if len(parts) != 3:
+    # Use Python auto-decoding directly for scoped domain/mechanism scans (or when rg is missing) so GB18030/GBK comments are never lost.
+    if allowed_files is not None or not rg_bin:
+        scan_list = sorted(allowed_files) if allowed_files is not None else [
+            f for f in list_repo_files(repo)
+            if classify_file(f) == "prod_source" and (not scope_path or f.startswith(scope_path.rstrip("/") + "/") or f == scope_path)
+        ]
+        for fpath in scan_list:
+            full = repo / fpath
+            if not full.is_file():
+                continue
+            try:
+                content = read_text_auto(full)
+            except OSError:
+                continue
+            for idx, raw_line in enumerate(content.splitlines(), 1):
+                stripped = raw_line.strip()
+                if not any(tok in stripped for tok in comment_tokens):
                     continue
-                fpath, lno, text = parts
-                fpath = fpath.removeprefix("./")
-                if allowed_files is not None:
-                    if fpath not in allowed_files:
-                        continue
-                elif classify_file(fpath) != "prod_source":
-                    continue
-                if per_file[fpath] >= max_per_file:
-                    continue
-                stripped = text.strip()
-                if not any(tok in stripped for tok in ("//", "/*", "*", "#", "--", "///", '"""')):
+                if not WARNING_COMMENT_RE.search(stripped):
                     continue
                 per_file[fpath] += 1
                 hits.append({
-                    "pointer": f"{fpath}:{lno}",
+                    "pointer": f"{fpath}:{idx}",
                     "text": stripped[:120],
                 })
-                if len(hits) >= limit:
+                if per_file[fpath] >= max_per_file or len(hits) >= limit:
                     break
+            if len(hits) >= limit:
+                break
+        return hits
+
+    rc, out, _ = run_cmd(
+        [
+            rg_bin,
+            "--no-heading",
+            "--with-filename",
+            "--line-number",
+            "-i",
+            WARNING_COMMENT_PATTERN,
+            target,
+        ],
+        cwd=repo,
+        timeout=25,
+    )
+    if rc in (0, 1):
+        decoded_cache: dict[str, list[str]] = {}
+        for line in out.splitlines():
+            parts = line.split(":", 2)
+            if len(parts) != 3:
+                continue
+            fpath, lno, text = parts
+            fpath = fpath.removeprefix("./")
+            if classify_file(fpath) != "prod_source":
+                continue
+            if per_file[fpath] >= max_per_file:
+                continue
+            stripped = text.strip()
+            if "\ufffd" in stripped and lno.isdigit():
+                if fpath not in decoded_cache:
+                    try:
+                        decoded_cache[fpath] = read_text_auto(repo / fpath).splitlines()
+                    except OSError:
+                        decoded_cache[fpath] = []
+                li = int(lno) - 1
+                if 0 <= li < len(decoded_cache[fpath]):
+                    stripped = decoded_cache[fpath][li].strip()
+            if not any(tok in stripped for tok in comment_tokens):
+                continue
+            per_file[fpath] += 1
+            hits.append({
+                "pointer": f"{fpath}:{lno}",
+                "text": stripped[:120],
+            })
+            if len(hits) >= limit:
+                break
     return hits
 
 
 def paired_tests_in_scope(repo: Path, hotspots: list[dict[str, Any]]) -> dict[str, list[str]]:
     all_tests = [f for f in list_repo_files(repo) if classify_file(f) == "test_source"]
-    test_by_low = [(f, Path(f).stem.lower()) for f in all_tests]
+    test_meta = [(f, Path(f).stem.lower(), Path(f).suffix) for f in all_tests]
     mapping: dict[str, list[str]] = {}
     for item in hotspots[:15]:
-        stem = Path(item["file"]).stem
+        src_path = Path(item["file"])
+        stem = src_path.stem
         low = stem.lower()
-        found = [f for f, tstem in test_by_low if low in tstem]
+        src_ext = src_path.suffix
+        found = [f for f, tstem, text in test_meta if low in tstem and same_language_family(src_ext, text)]
         if found:
             mapping[stem] = sorted(found)[:5]
     return mapping

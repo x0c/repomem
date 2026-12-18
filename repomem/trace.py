@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .common import IGNORED_DIRS, cbm_cli, cbm_project_name, classify_file
+from .common import IGNORED_DIRS, cbm_cli, cbm_project_name, classify_file, same_language_family
 
 MAX_QUERY_CHARS = 256
 MAX_ENTRIES = 30_000
@@ -35,6 +35,7 @@ OPEN_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOC
 SINK_SUFFIXES = (
     "Mapper", "Repository", "Repo", "Dao", "Store", "Client", "Api",
     "Publisher", "Producer", "Gateway", "Helper", "Validator", "Service", "Manager", "Handler",
+    "Business", "Agent", "Util", "Utils", "Engine", "Facade", "Consumer", "Dispatcher", "Processor",
 )
 
 
