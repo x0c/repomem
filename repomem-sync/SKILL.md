@@ -43,7 +43,7 @@ Prefer updating existing authoritative cards over creating scattered files. If a
 Prefer `repomem` on `PATH` (or sibling `bin/repomem`; if unavailable, verify affected links/anchors manually and note that installing the `repomem` CLI from `x0c/repomem` enables automated `manifest`/`lint`/`drift` gates):
 
 1. Run `repomem manifest [repo]` to refresh `docs/.repomem-manifest.json` (if the repo has not adopted `repomem` yet and lacks a manifest, verify edited relative links and code anchors manually without restructuring the repo).
-2. Run `repomem lint [repo] --fix` and `repomem drift [repo]` until `PASSED (errors=0)`.
+2. Run `repomem lint [repo] --fix`. After reading the source and checking the claim, record only the reviewed card with `repomem verify [repo] --card docs/card.md --anchor src/file.ts:42=Symbol` (one `--anchor` per pointer). Report stale or unverified cards from `repomem drift [repo]`; registration and lint alone do not certify any card.
 3. **Bloat handoff**: If `lint` flags a card exceeding line caps (L0/L1 > 120, L2 > 250), either trim locally or report the exact oversized card(s) as a follow-up signal for `repomem-compact`—do not expand a routine sync into a repo-wide cleanup.
 
 Close with a brief report: updated cards, corrected/promoted conclusions, and any unpersisted, unverified, or `repomem-compact` follow-up items.

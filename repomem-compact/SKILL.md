@@ -28,7 +28,7 @@ Apply in priority order. Every deletion or rewrite must pass the test: **"Would 
 
 ## 3. Deterministic Gates & Stopping Criteria
 
-1. Run `repomem manifest [repo]`, `repomem lint [repo] --fix`, and `repomem drift [repo]` until `PASSED (errors=0)` and `stale=0` (for legacy non-`repomem` repos, manually verify all affected relative links and code anchors).
+1. Run `repomem manifest [repo]` and `repomem lint [repo] --fix`. Recheck affected source and run `repomem verify [repo] --card docs/card.md --anchor src/file.ts:42=Symbol` only for reviewed cards, repeating the anchor flag for all pointers. Use `repomem drift [repo]` to report any remaining stale or unverified cards.
 2. Stop as soon as any stopping criterion is met—do not endlessly polish: cards have reached minimum agent-usable density (further cuts would force agents back to raw source), structured tables/commands exceed 80%, or all gates pass with no remaining substantive defects.
 
 Close with a concise summary: before/after line counts per card, split/dedup destinations, repaired defects, and any unresolved contradictions requiring user judgment.

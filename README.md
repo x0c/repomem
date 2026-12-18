@@ -71,10 +71,10 @@ Benchmarked on **4 real-world production repositories** across Go, Java, Vue/Typ
 
 | Component | Lifecycle Stage | What It Owns |
 | :--- | :--- | :--- |
-| **`repomem-xray`** | **0 → 1 & Drift Refresh** | Reverse-engineers unfamiliar or massive repos into progressive-disclosure cards using Git change intelligence, co-change clustering, and verified `file:line` pointers. Re-runs incrementally via `repomem drift`—only stale cards get touched. |
-| **`repomem-sync`** | **In-Session & Close-Out** | Captures architectural decisions, user corrections, troubleshooting detours, and recurring Q&A while context is still hot. Guards against concurrent edits and closes every update with `repomem manifest` + `repomem lint --fix`. |
+| **`repomem-xray`** | **0 → 1 & Drift Refresh** | Reverse-engineers unfamiliar or massive repos into progressive-disclosure cards using Git change intelligence, co-change clustering, and verified `file:line` pointers. Re-runs incrementally via `repomem drift`—review stale or unverified cards without rebuilding the repository. |
+| **`repomem-sync`** | **In-Session & Close-Out** | Captures architectural decisions, user corrections, troubleshooting detours, and recurring Q&A while context is still hot. Guards against concurrent edits and registers and lints updates, then records evidence for the cards actually reviewed. |
 | **`repomem-compact`** | **Mid / Late-Stage Governance** | Splits oversized cards, deduplicates overlapping rules, and retires obsolete docs—protected by a strict anti-over-compression guard that refuses to delete verified invariants, red lines, or source anchors. |
-| **`repomem` CLI** | **Deterministic Engine** | Pure Python 3 stdlib CLI (9 subcommands). Handles indexing, Git archaeology, manifest tracking, drift detection, and `file:line` / link / hygiene enforcement—zero external dependencies, works anywhere Python 3.9+ exists. |
+| **`repomem` CLI** | **Deterministic Engine** | Pure Python 3 stdlib CLI. Handles indexing, Git archaeology, manifest tracking, drift detection, and `file:line` / link / hygiene enforcement—zero external dependencies, works anywhere Python 3.9+ exists. |
 
 ---
 
@@ -153,7 +153,7 @@ repo-root/
             └── invariants.md       # Non-obvious business rules, red lines, historical landmines
 ```
 
-Your coding agent reads **only `AGENTS.md`** at task start (~100 lines), jumps directly into the one domain card that matters, and trusts every `path/to/file:line` pointer because `repomem lint` already proved it exists.
+Your coding agent reads **only `AGENTS.md`** at task start (~100 lines), jumps directly into the one domain card that matters, and can check each `path/to/file:line` pointer. Lint validates pointer structure; a separate review establishes freshness.
 
 ---
 
@@ -165,9 +165,10 @@ All commands default `[repo]` to `.` (the current working directory) and output 
 
 | Command | Purpose |
 | :--- | :--- |
-| `repomem scout [repo]` | One-shot recon: preflight, inventory, suggested domain groups, entrypoints, and top archaeology |
+| `repomem scout [repo]` | One-shot recon: preflight, inventory, directional domain groups, entrypoints, archaeology, and budgeted physical work units |
 | `repomem manifest [repo] [--dry-run]` | Scan `docs/**/*.md` pointers and generate/update `docs/.repomem-manifest.json` (`--dry-run` previews without writing) |
-| `repomem drift [repo]` | Diff each card's `watched_paths` against `last_verified_sha` to list stale vs. fresh cards |
+| `repomem verify [repo] --card docs/card.md --anchor path.ts:42=Symbol` | Record source evidence for one reviewed card; repeat `--anchor` for each pointer |
+| `repomem drift [repo]` | Report fresh, stale and unverified cards against committed, staged and working-tree changes |
 | `repomem lint [repo] [--fix]` | Verify L0/L1/L2 line caps, `file:line` pointers, Markdown links, manifest bidirectionality, and hygiene (`--fix` auto-expands unique bare filenames) |
 
 ### Deep Recon (Used by Agents on Demand)
@@ -177,10 +178,14 @@ All commands default `[repo]` to `.` (the current working directory) and output 
 | `repomem preflight [repo] [--write-cbmignore]` | Check >2MB non-source files, `.cbmignore`, optional `codebase-memory-mcp` status, and build skeleton |
 | `repomem inventory [repo]` | Module roots, structural buckets, decorator/attribute frequency, and prod vs. test census |
 | `repomem domains [repo]` | Cluster codebase into business domains via naming + Git co-change affinity (Union-Find) |
-| `repomem trace [repo] --symbol <Symbol>` | Filtered call skeleton, persistence sinks, and paired tests for a symbol |
+| `repomem trace [repo] --symbol <symbol-or-question>` | Ranked source spans and explicit ambiguity/no-match, with optional CBM call evidence for exact identifiers |
 | `repomem archaeology [repo] [--domain <stem> \| --mechanism <name> \| --path <dir>]` | Mine Git history for fix-heavy hotspots, reverts, hidden co-change pairs, and warning comments |
 
-> **Seamless Migration from `repo-xray`:** If a repo still has `docs/.xray-manifest.json`, `repomem drift` and `repomem lint` automatically read it as a fallback. Running `repomem manifest` migrates cleanly to `docs/.repomem-manifest.json`.
+> **Migration:** Legacy `docs/.xray-manifest.json` is still readable. `manifest` registers cards without advancing their verification commits. A legacy SHA without explicit anchor proof is unverified; changes to its watched paths can still make it stale.
+
+`verify` requires the exact identifier at each source pointer on one card, with the source matching Git HEAD. This checks lexical evidence, not the meaning of a prose claim. Link-only router cards may remain unverified. `drift` exits 1 if any card is stale or unverified, or evidence cannot be read. A passed lint is not a freshness verdict.
+
+**Reading trace evidence.** Without CBM, `trace` prefers declarations to matching filenames and reports their source spans. A multiword question can yield lexical hints: these are leads, not a verified call chain. If a question has no matching code terms, narrow it to an identifier or 2–3 terms from the code. Check the scan bounds before treating a miss as exhaustive.
 
 ---
 
