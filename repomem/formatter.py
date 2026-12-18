@@ -79,7 +79,7 @@ def format_domains(d: dict[str, Any]) -> str:
     ]
     groups = d.get("suggested_domain_groups", [])
     if groups:
-        lines.append("## suggested_domain_groups (ready for parallel subagent dispatch)")
+        lines.append("## suggested_domain_groups (directional hints; not dispatch batches)")
         for i, g in enumerate(groups, 1):
             tok_k = round(g.get("est_tokens", 0) / 1000, 1)
             lines.append(
@@ -118,6 +118,25 @@ def format_scout(d: dict[str, Any]) -> str:
         format_inventory(d["inventory"]),
         format_domains(d["domains"]),
     ]
+    work = d.get("work_units")
+    if work:
+        limits, coverage, units = work["limits"], work["coverage"], work["units"]
+        plan = [
+            f"## Scout work units ({len(units)} physical path batches; see scout --format json for full paths)",
+            f"- max per batch: {limits['max_files']} paths / {limits['max_source_bytes']} source bytes",
+            f"- production paths: {coverage['batched_paths']}/{coverage['classified_production_paths']} "
+            f"({coverage['batched_pct']}%); oversized indivisible={coverage['oversized_indivisible_paths']}; "
+            f"other omitted={coverage['other_omitted_paths']}",
+        ]
+        for u in units[:6]:
+            examples = ", ".join(p[:180] for p in u["paths"][:2])
+            plan.append(
+                f"  - {u['scope'][:180]} #{u['batch']}: {len(u['paths'])} paths, "
+                f"{u['source_bytes']} B | e.g. {examples}"
+            )
+        for f in work["oversized"][:3]:
+            plan.append(f"  - oversized, unbatched: {f['path'][:180]} ({f['source_bytes']} B)")
+        parts.insert(1, "\n".join(plan))
     eps = d.get("entrypoint_samples", [])
     if eps:
         parts.append("## entrypoint_and_solution_samples\n" + "\n".join(f"  - {e}" for e in eps))
@@ -133,13 +152,31 @@ def format_scout(d: dict[str, Any]) -> str:
     for w in ra.get("warning_comments_sample", [])[:8]:
         arch_lines.append(f"  - [warn] `{w['pointer']}` {w['text'][:120]}")
     parts.append("\n".join(arch_lines))
-    return "\n\n".join(parts)
+    output = "\n\n".join(parts)
+    limit = 25 * 1024 - 2  # Leave room for the CLI's trailing newline.
+    if len(output.encode("utf-8")) <= limit:
+        return output
+    suffix = "\n- Compact output capped; scout --format json has the full legacy data and work units."
+    remaining = limit - len(suffix.encode("utf-8"))
+    lines = []
+    for line in output.splitlines(keepends=True):
+        size = len(line.encode("utf-8"))
+        if size > remaining:
+            break
+        lines.append(line)
+        remaining -= size
+    return "".join(lines).rstrip() + suffix
 
 
 def format_trace(d: dict[str, Any]) -> str:
     lines = [f"# trace: {d['symbol']}"]
     lines.append(f"- matched_files: {', '.join(d['matched_files'][:5]) or '(none)'}")
     lines.append(f"- paired_tests: {', '.join(d['paired_tests'][:5]) or '(none)'}")
+    lines.append(f"- evidence_status: {d.get('evidence_status', 'unknown')}")
+    for hit in d.get("source_evidence", [])[:3]:
+        lines.append(f"  {hit['file']}:{hit['line_start']} [{hit['kind']}] {hit['text']}")
+    for step in d.get("next_steps", []):
+        lines.append(f"- next: {step}")
     st = d.get("static_collaborators")
     if st and "error" not in st:
         lines.append(f"- collaborators_and_sinks ({len(st['collaborators_and_sinks'])}): {', '.join(st['collaborators_and_sinks'][:25])}")
@@ -206,6 +243,8 @@ def format_archaeology(d: dict[str, Any]) -> str:
 
 
 def format_manifest(d: dict[str, Any]) -> str:
+    if d.get("error"):
+        return f"# manifest: ERROR - {d['error']}"
     action = "WRITTEN" if d.get("written") else "DRY-RUN"
     lines = [
         f"# manifest: {action} {d['manifest']} (HEAD={d['base_commit'][:12]}, cards={d['cards_count']})"
@@ -213,19 +252,29 @@ def format_manifest(d: dict[str, Any]) -> str:
     empty = d.get("empty_watched_cards", [])
     if empty:
         lines.append(f"  - note: {len(empty)} cards have no direct file:line pointers (e.g. L1 overviews): {', '.join(empty[:6])}")
+    if d.get("unverified_cards"):
+        lines.append(f"  - {len(d['unverified_cards'])} cards have no explicit anchor verification. Use repomem verify per card.")
     return "\n".join(lines)
 
 
+def format_verify(d: dict[str, Any]) -> str:
+    if not d["verified"]:
+        return f"# verify: FAILED {d['card']} - {d['error']}"
+    return f"# verify: VERIFIED {d['card']} (HEAD={d['git_head'][:12]}, anchors={d['anchors_checked']})"
+
+
 def format_drift(d: dict[str, Any]) -> str:
-    if not d.get("exists", True):
-        return f"# drift: ERROR - {d.get('error')}"
+    if d.get("error"):
+        return f"# drift: ERROR - {d['error']}"
     lines = [
-        f"# drift: HEAD={d['git_head']} base={d['base_commit']} | fresh={d['fresh_count']} stale={d['stale_count']} / {d['total_cards']}"
+        f"# drift: HEAD={d['git_head']} base={d['base_commit']} | fresh={d['fresh_count']} stale={d['stale_count']} unverified={d.get('unverified_count', 0)} / {d['total_cards']}"
     ]
     for s in d["stale_cards"]:
         lines.append(f"  - STALE `{s['doc']}` (changed={s.get('changed_count', 0)}, reason={s.get('reason', 'diff')}): {', '.join(s.get('changed_files', [])[:5])}")
-    if not d["stale_cards"]:
-        lines.append("  - All cards are fresh.")
+    for card in d.get("unverified_cards", []):
+        lines.append(f"  - UNVERIFIED `{card['doc']}` ({card['reason']})")
+    if d.get("passed") and d["total_cards"]:
+        lines.append("  - All registered cards are fresh.")
     return "\n".join(lines)
 
 
@@ -255,6 +304,7 @@ FORMATTERS = {
     "trace": format_trace,
     "archaeology": format_archaeology,
     "manifest": format_manifest,
+    "verify": format_verify,
     "drift": format_drift,
     "lint": format_lint,
 }

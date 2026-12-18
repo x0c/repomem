@@ -1,4 +1,4 @@
-"""CLI entrypoint for repomem (9 deterministic, language-agnostic subcommands)."""
+"""CLI entrypoint for repomem."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Any
 from . import __version__
 from .archaeology import run_archaeology
 from .common import emit_json
-from .docs_ops import run_drift, run_lint, run_manifest
+from .docs_ops import run_drift, run_lint, run_manifest, run_verify
 from .domains import run_domains
 from .formatter import FORMATTERS
 from .inventory import run_inventory
@@ -19,12 +19,13 @@ from .scout import run_scout
 from .trace import run_trace
 
 _EPILOG = """workflow groups:
-  Core workflow:  scout, manifest, drift, lint
+  Core workflow:  scout, manifest, verify, drift, lint
   Deep recon:     preflight, inventory, domains, trace, archaeology
 
 quick start:
   repomem scout                   # 1-shot recon of current repo
-  repomem manifest                # build/update docs/.repomem-manifest.json
+  repomem manifest                # register docs without marking them verified
+  repomem verify --card docs/file.md --anchor src/file.ts:42=Symbol
   repomem lint --fix              # verify file:line pointers, links & hygiene
   repomem drift                   # list stale vs. fresh memory cards
 """
@@ -85,10 +86,19 @@ def build_parser() -> argparse.ArgumentParser:
     s_man.add_argument("--docs-root", type=Path, default=None, help="Optional external docs root (for pilot runs)")
     s_man.add_argument("--dry-run", action="store_true", help="Compute manifest summary without writing file")
 
+    s_verify = sub.add_parser(
+        "verify", parents=[fmt_parent],
+        help="Verify source anchors for one registered card against committed source",
+    )
+    _add_repo_arg(s_verify)
+    s_verify.add_argument("--docs-root", type=Path, default=None, help="Optional external docs root")
+    s_verify.add_argument("--card", required=True, help="Card path relative to the documentation root")
+    s_verify.add_argument("--anchor", required=True, action="append", help="PATH:LINE[-END]=IDENTIFIER; repeat for every pointer")
+
     s_dr = sub.add_parser(
         "drift",
         parents=[fmt_parent],
-        help="Detect stale doc cards via docs/.repomem-manifest.json vs Git HEAD",
+        help="Report fresh, stale and unverified cards against Git HEAD, index and working tree",
     )
     _add_repo_arg(s_dr)
     s_dr.add_argument("--docs-root", type=Path, default=None, help="Optional external docs root (for pilot runs)")
@@ -179,9 +189,17 @@ def main(argv: list[str] | None = None) -> int:
         if res.get("error"):
             return 1
     elif args.command == "manifest":
-        _emit("manifest", run_manifest(repo, docs_root=args.docs_root, write=not args.dry_run), args.format)
+        res = run_manifest(repo, docs_root=args.docs_root, write=not args.dry_run)
+        _emit("manifest", res, args.format)
+        return 1 if res.get("error") else 0
+    elif args.command == "verify":
+        res = run_verify(repo, args.card, args.anchor, docs_root=args.docs_root)
+        _emit("verify", res, args.format)
+        return 0 if res["verified"] else 1
     elif args.command == "drift":
-        _emit("drift", run_drift(repo, docs_root=args.docs_root), args.format)
+        res = run_drift(repo, docs_root=args.docs_root)
+        _emit("drift", res, args.format)
+        return 0 if res.get("passed") else 1
     elif args.command == "lint":
         res = run_lint(repo, docs_root=args.docs_root, fix=args.fix)
         _emit("lint", res, args.format)

@@ -8,6 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from .common import run_cmd
+from .freshness import (
+    MAX_ANCHORS, anchor_text, bounded_read, digest, git_changed, git_head,
+    parse_anchor, proof_metadata, resolve_commit, safe_relative, tracked_bytes, write_manifest,
+)
 
 # Capacity limits from M5 contract
 LIMIT_L0_LINES = 120
@@ -22,6 +26,7 @@ BARE_PATH_POINTER_RE = re.compile(
     r"(?<![A-Za-z0-9_./:`(\[])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,8}):(\d+)(?:-(\d+))?(?![A-Za-z0-9_./])"
 )
 MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)#]+)(?:#[^)]+)?\)")
+LINK_POINTER_RE = re.compile(r"([A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,8}):(\d+)(?:-(\d+))?")
 SYMBOL_TOKEN_RE = re.compile(r"`([A-Z][A-Za-z0-9_]{2,40})`")
 FORBIDDEN_GUIDE_RE = re.compile(r"_GUIDE\.md$", re.IGNORECASE)
 _SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build", "target", "__pycache__"}
@@ -102,140 +107,219 @@ def _iter_pointers(text: str) -> list[tuple[str, int, int, tuple[int, int]]]:
     return found
 
 
+def _read_cards(root: Path) -> dict[str, Any]:
+    path = _resolve_manifest_path(root)
+    safe_relative(root, path.relative_to(root).as_posix())
+    if not path.exists():
+        return {"cards": []}
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("manifest is unreadable; existing verification data was left untouched") from exc
+    if not isinstance(obj, dict) or not isinstance(obj.get("cards"), list):
+        raise ValueError("manifest cards must be an array")
+    docs: set[str] = set()
+    for card in obj["cards"]:
+        doc = card.get("doc") if isinstance(card, dict) else None
+        if not isinstance(doc, str) or not doc.startswith("docs/") or doc in docs:
+            raise ValueError("manifest has missing or duplicate documentation paths")
+        docs.add(doc)
+    return obj
+
+
+def _watched(card: dict[str, Any]) -> set[str]:
+    paths = card.get("watched_paths", [])
+    return {p for p in paths if isinstance(p, str) and p} if isinstance(paths, list) else set()
+
+
+def _pointers(data: bytes) -> set[tuple[str, int, int]]:
+    text = data.decode("utf-8", errors="replace")
+    pointers = {(path, first, last) for path, first, last, _ in _iter_pointers(text)}
+    for target in MD_LINK_RE.findall(text):
+        m = LINK_POINTER_RE.fullmatch(target.strip())
+        if m:
+            path, first, last = m.groups()
+            pointers.add((path, int(first), int(last or first)))
+    return pointers
+
+
+def _changed_hits(paths: set[str], changes: set[str]) -> list[str]:
+    return sorted(p for p in changes if any(p == x or p.startswith(x.rstrip("/") + "/") for x in paths))
+
+
 def run_manifest(repo: Path, docs_root: Path | None = None, write: bool = True) -> dict[str, Any]:
-    """Deterministically generate/update docs/.repomem-manifest.json from existing docs/**/*.md pointers."""
+    """Rebuild card registration without certifying or resetting any card."""
     root = docs_root or repo
-    docs_dir = root / "docs"
     manifest_path = _resolve_manifest_path(root, for_write=True)
-
-    rc, head_out, _ = run_cmd(["git", "rev-parse", "HEAD"], cwd=repo)
-    head_sha = head_out.strip() if rc == 0 and head_out.strip() else "UNKNOWN"
-
-    existing_cards: dict[str, dict[str, Any]] = {}
-    if manifest_path.exists():
-        try:
-            old = json.loads(manifest_path.read_text(encoding="utf-8"))
-            for c in old.get("cards", []):
-                if isinstance(c, dict) and c.get("doc"):
-                    existing_cards[c["doc"]] = c
-        except json.JSONDecodeError:
-            pass
-
+    head_sha = git_head(repo) or "UNKNOWN"
     cards: list[dict[str, Any]] = []
-    if docs_dir.exists():
+    try:
+        safe_relative(root, manifest_path.relative_to(root).as_posix())
+        previous = _read_cards(root)
+        existing = {c["doc"]: c for c in previous["cards"]}
+        docs_dir = safe_relative(root, "docs")
         for doc_path in sorted(docs_dir.rglob("*.md")):
-            rel_doc = str(doc_path.relative_to(root))
             if ".repomem-notes" in doc_path.parts or ".xray-notes" in doc_path.parts:
                 continue
-            text = doc_path.read_text(encoding="utf-8", errors="ignore")
-
-            watched_files: set[str] = set()
-            for fpath, _s, _e, _span in _iter_pointers(text):
-                if (repo / fpath).exists():
-                    watched_files.add(fpath)
-
-            # Fallback to existing watched_paths if a card (e.g. L1 overview) has no direct file:line pointers
-            if not watched_files and rel_doc in existing_cards:
-                watched = list(existing_cards[rel_doc].get("watched_paths", []))
-            else:
-                watched = sorted(watched_files)
-
-            # Extract top CamelCase code symbols from backticks
-            syms: list[str] = []
-            seen_sym: set[str] = set()
-            for sm in SYMBOL_TOKEN_RE.finditer(text):
-                tok = sm.group(1)
-                if tok in {"FACT", "INFERRED", "TODO", "FIXME", "HEAD", "HTTP", "HTTPS", "JSON", "YAML", "SQL", "CORS", "API"}:
-                    continue
-                if tok not in seen_sym:
-                    seen_sym.add(tok)
-                    syms.append(tok)
-                if len(syms) >= 12:
-                    break
-
-            cards.append({
-                "doc": rel_doc,
-                "last_verified_sha": head_sha,
-                "watched_paths": watched,
-                "key_symbols": syms,
-            })
-
-    manifest = {
-        "schema_version": "1.0",
-        "base_commit": head_sha,
-        "cards": cards,
-    }
-    if write:
-        docs_dir.mkdir(parents=True, exist_ok=True)
-        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
+            rel_doc = doc_path.relative_to(root).as_posix()
+            data = bounded_read(safe_relative(root, rel_doc))
+            old_card = existing.get(rel_doc, {})
+            watched_paths = sorted({f for f, _, _ in _pointers(data)} or _watched(old_card))
+            syms = list(dict.fromkeys(
+                s for s in SYMBOL_TOKEN_RE.findall(data.decode("utf-8", errors="replace"))
+                if s not in {"FACT", "INFERRED", "TODO", "FIXME", "HEAD", "HTTP", "HTTPS", "JSON", "YAML", "SQL", "CORS", "API"}
+            ))[:12]
+            card = {**old_card, "doc": rel_doc, "watched_paths": watched_paths, "key_symbols": syms}
+            card.setdefault("last_verified_sha", None)
+            if old_card and previous.get("schema_version") != "1.1" and not old_card.get("last_verified_sha") and "legacy_base_commit" not in card:
+                card["legacy_base_commit"] = previous.get("base_commit")
+            cards.append(card)
+        if write:
+            write_manifest(manifest_path, {"schema_version": "1.1", "base_commit": head_sha, "cards": cards})
+    except (OSError, ValueError) as exc:
+        return {"manifest": str(manifest_path), "written": False, "error": str(exc)}
     return {
-        "repo": str(repo.resolve()),
-        "manifest": str(manifest_path),
-        "base_commit": head_sha,
-        "cards_count": len(cards),
-        "written": write,
+        "repo": str(repo.resolve()), "manifest": str(manifest_path), "base_commit": head_sha,
+        "cards_count": len(cards), "written": write,
         "empty_watched_cards": [c["doc"] for c in cards if not c["watched_paths"]],
+        "unverified_cards": [c["doc"] for c in cards if proof_metadata(c) is None],
     }
+
+
+def run_verify(repo: Path, card: str, anchors: list[str], docs_root: Path | None = None) -> dict[str, Any]:
+    """Record explicitly supplied pointer evidence for exactly one registered card."""
+    root = docs_root or repo
+    path = _resolve_manifest_path(root, for_write=True)
+    try:
+        safe_relative(root, path.relative_to(root).as_posix())
+        obj = _read_cards(root)
+        entry = next((c for c in obj["cards"] if c["doc"] == card), None)
+        if entry is None:
+            raise ValueError("card is not registered; generate the manifest first")
+        if not 1 <= len(anchors) <= MAX_ANCHORS:
+            raise ValueError(f"supply 1 to {MAX_ANCHORS} source anchors")
+        doc = safe_relative(root, card)
+        data = bounded_read(doc)
+        pointers = _pointers(data)
+        parsed = [parse_anchor(a) for a in anchors]
+        if len(parsed) != len(pointers) or {a[:3] for a in parsed} != pointers:
+            raise ValueError("explicit anchors must cover each documented file:line pointer exactly once")
+        head_sha = git_head(repo)
+        if not head_sha:
+            raise ValueError("no check-out commit to verify against")
+        dirty = git_changed(repo) | git_changed(repo, "HEAD", cached=True)
+        watched = {a[0] for a in parsed} | _watched(entry)
+        if _changed_hits(watched, dirty):
+            raise ValueError("watched source changed in the index or worktree; verify against committed source")
+        by_path: dict[str, tuple[bytes, str]] = {}
+        items = []
+        for f, first, last, symbol in parsed:
+            if f not in by_path:
+                current = bounded_read(safe_relative(repo, f))
+                if current != tracked_bytes(repo, f, head_sha):
+                    raise ValueError(f"{f}: working source does not match committed evidence")
+                by_path[f] = (current, digest(current))
+            source, source_sha = by_path[f]
+            snippet = anchor_text(source, first, last, symbol)
+            items.append({
+                "path": f, "start": first, "end": last, "symbol": symbol,
+                "source_sha256": source_sha, "snippet_sha256": digest(snippet),
+            })
+        if git_head(repo) != head_sha or bounded_read(doc) != data:
+            raise ValueError("HEAD or documentation changed during verification; retry")
+        entry["last_verified_sha"] = head_sha
+        entry["proof"] = {
+            "kind": "explicit-lexical-anchor-v1", "card_sha256": digest(data),
+            "anchors": sorted(items, key=lambda x: (x["path"], x["start"], x["end"], x["symbol"])),
+        }
+        entry["watched_paths"] = sorted(watched)
+        obj["schema_version"] = "1.1"
+        write_manifest(path, obj)
+    except (OSError, ValueError) as exc:
+        return {"card": card, "verified": False, "error": str(exc)}
+    return {"card": card, "verified": True, "git_head": head_sha, "anchors_checked": len(items)}
 
 
 def run_drift(repo: Path, docs_root: Path | None = None) -> dict[str, Any]:
     root = docs_root or repo
-    manifest_path = _resolve_manifest_path(root, for_write=False)
+    manifest_path = _resolve_manifest_path(root)
     if not manifest_path.exists():
         return {
-            "repo": str(repo.resolve()),
-            "manifest": str(manifest_path),
-            "exists": False,
-            "error": "docs/.repomem-manifest.json not found (run `repomem manifest .` to generate it automatically)",
+            "repo": str(repo.resolve()), "manifest": str(manifest_path), "exists": False, "passed": False,
+            "error": "docs/.repomem-manifest.json not found (run `repomem manifest` to register cards)",
         }
+    try:
+        manifest = _read_cards(root)
+    except (OSError, ValueError) as exc:
+        return {"manifest": str(manifest_path), "exists": True, "passed": False, "error": str(exc)}
+    head = git_head(repo)
+    unknown_git = not head
+    try:
+        dirty = git_changed(repo) | git_changed(repo, "HEAD", cached=True)
+    except ValueError:
+        dirty, unknown_git = set(), True
 
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    rc, head_out, _ = run_cmd(["git", "rev-parse", "--short", "HEAD"], cwd=repo)
-    head_sha = head_out.strip() if rc == 0 else "UNKNOWN"
-
-    stale_cards: list[dict[str, Any]] = []
-    fresh_cards: list[str] = []
-
-    for card in manifest.get("cards", []):
-        doc = card.get("doc", "")
-        last_sha = card.get("last_verified_sha") or manifest.get("base_commit")
-        watched = card.get("watched_paths", [])
-
-        if not last_sha:
-            stale_cards.append({"doc": doc, "reason": "missing_last_verified_sha", "changed_files": []})
+    stale: list[dict[str, Any]] = []
+    unverified: list[dict[str, Any]] = []
+    fresh: list[str] = []
+    diffs: dict[str, set[str] | None] = {}
+    resolved: dict[str, str | None] = {}
+    source_cache: dict[str, tuple[bytes, str]] = {}
+    for card in manifest["cards"]:
+        doc = card["doc"]
+        proof = proof_metadata(card)
+        last = card.get("last_verified_sha")
+        # A legacy base commit can detect staleness, but cannot prove freshness.
+        raw_base = last or card.get("legacy_base_commit")
+        if not raw_base and manifest.get("schema_version") != "1.1":
+            raw_base = manifest.get("base_commit")
+        if isinstance(raw_base, str) and raw_base not in resolved:
+            resolved[raw_base] = resolve_commit(repo, raw_base)
+        base = resolved.get(raw_base) if isinstance(raw_base, str) else None
+        current_watched = _watched(card)
+        if proof:
+            current_watched.update(a["path"] for a in proof["anchors"])
+        record = {"doc": doc, "last_verified_sha": last}
+        if not unknown_git and base and base not in diffs:
+            try:
+                diffs[base] = set() if head == base else git_changed(repo, f"{base}..{head}")
+            except ValueError:
+                diffs[base] = None
+        changes = _changed_hits(current_watched, dirty | (diffs.get(base) or set()) if base else dirty)
+        if changes:
+            stale.append({**record, "reason": "watched_source_changed", "changed_count": len(changes), "changed_files": changes[:15]})
             continue
-
-        rc, diff_out, err = run_cmd(["git", "diff", "--name-only", f"{last_sha}..HEAD"], cwd=repo)
-        if rc != 0:
-            stale_cards.append({"doc": doc, "reason": f"git_diff_error: {err.strip()}", "changed_files": []})
+        if not proof or not base or last != base or unknown_git or diffs.get(base) is None:
+            reason = "git_or_verified_commit_unavailable" if unknown_git or (base and diffs.get(base) is None) else "explicit_anchor_proof_missing"
+            unverified.append({**record, "reason": reason, "changed_files": []})
             continue
-
-        changed = [line.strip() for line in diff_out.splitlines() if line.strip()]
-        hits = [
-            f for f in changed
-            if any(f.startswith(wp.rstrip("/") + "/") or f == wp.rstrip("/") for wp in watched)
-        ]
-        if hits:
-            stale_cards.append({
-                "doc": doc,
-                "last_verified_sha": last_sha,
-                "changed_count": len(hits),
-                "changed_files": hits[:15],
-            })
-        else:
-            fresh_cards.append(doc)
-
+        try:
+            data = bounded_read(safe_relative(root, doc))
+            if digest(data) != proof["card_sha256"] or _pointers(data) != {
+                (a["path"], a["start"], a["end"]) for a in proof["anchors"]
+            }:
+                raise ValueError("document content or source pointers changed")
+            for anchor in proof["anchors"]:
+                f = anchor["path"]
+                if f not in source_cache:
+                    current = bounded_read(safe_relative(repo, f))
+                    source_cache[f] = (current, digest(current))
+                source, source_sha = source_cache[f]
+                if anchor["source_sha256"] != source_sha:
+                    raise ValueError(f"{f}: verified source content changed")
+                snippet = anchor_text(source, anchor["start"], anchor["end"], anchor["symbol"])
+                if digest(snippet) != anchor["snippet_sha256"]:
+                    raise ValueError(f"{f}: verified source snippet changed")
+        except (OSError, ValueError) as exc:
+            stale.append({**record, "reason": str(exc), "changed_files": []})
+            continue
+        fresh.append(doc)
     return {
-        "repo": str(repo.resolve()),
-        "docs_root": str(root.resolve()),
-        "git_head": head_sha,
-        "base_commit": manifest.get("base_commit"),
-        "total_cards": len(manifest.get("cards", [])),
-        "fresh_count": len(fresh_cards),
-        "stale_count": len(stale_cards),
-        "stale_cards": stale_cards,
-        "fresh_cards": fresh_cards,
+        "repo": str(repo.resolve()), "docs_root": str(root.resolve()), "git_head": head[:12] if head else "UNKNOWN",
+        "base_commit": manifest.get("base_commit"), "total_cards": len(manifest["cards"]),
+        "fresh_count": len(fresh), "stale_count": len(stale), "unverified_count": len(unverified),
+        "stale_cards": stale, "unverified_cards": unverified, "fresh_cards": fresh,
+        "passed": bool(head) and not stale and not unverified,
     }
 
 

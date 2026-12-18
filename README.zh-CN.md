@@ -71,10 +71,10 @@
 
 | 组件 | 生命周期阶段 | 核心职责 |
 | :--- | :--- | :--- |
-| **`repomem-xray`** | **0 → 1 建档与增量刷新** | 结合 Git 变更情报、隐性共变聚类与真实 `file:line` 锚点，把陌生/大型仓库沉淀为渐进式披露记忆卡片；后续配合 `repomem drift` 只刷新过期卡片，绝不推倒重来。 |
-| **`repomem-sync`** | **会话中 / 结束前沉淀** | 趁上下文还热，把架构决策、用户纠偏、排障弯路和高频问答写回对应卡片；内置并发编辑防护，每次更新后以 `repomem manifest` + `repomem lint --fix` 闭环校验。 |
+| **`repomem-xray`** | **0 → 1 建档与增量刷新** | 结合 Git 变更情报、隐性共变聚类与真实 `file:line` 锚点，把陌生/大型仓库沉淀为渐进式披露记忆卡片；后续配合 `repomem drift` 只复核过期或未核验的卡片，不必全仓重建。 |
+| **`repomem-sync`** | **会话中 / 结束前沉淀** | 趁上下文还热，把架构决策、用户纠偏、排障弯路和高频问答写回对应卡片；内置并发编辑防护，更新后先登记、检查格式，再对实际复核的卡片记录源码证据。 |
 | **`repomem-compact`** | **中后期文档治理** | 拆分超长卡片、合并重复规则、退役过时内容；内置反过度压缩守卫，严禁抹除已验证的不变量、业务红线或源码指针。 |
-| **`repomem` CLI** | **确定性底层引擎** | 纯 Python 3 标准库 CLI（9 个子命令）。负责盘点、Git 考古、清单追踪、漂移检测以及 `file:line` / 链接 / 卫生门禁校验——零外部依赖，有 Python 3.9+ 就能跑。 |
+| **`repomem` CLI** | **确定性底层引擎** | 纯 Python 3 标准库 CLI。负责盘点、Git 考古、清单追踪、漂移检测以及 `file:line` / 链接 / 卫生门禁校验——零外部依赖，有 Python 3.9+ 就能跑。 |
 
 ---
 
@@ -153,7 +153,7 @@ repo-root/
             └── invariants.md       # 非显性业务规则、红线与历史雷区
 ```
 
-Agent 开工时**只读 `AGENTS.md`**（约百行），按需跳转到当前任务对应的那一张域卡片，并且可以直接信任每一条 `path/to/file:line` 指针——因为 `repomem lint` 已经替你验证过了。
+Agent 开工时**只读 `AGENTS.md`**（约百行），按需跳转到当前任务对应的那一张域卡片，再对照相应的 `path/to/file:line` 源码指针。格式检查和内容核验应分开。
 
 ---
 
@@ -165,9 +165,10 @@ Agent 开工时**只读 `AGENTS.md`**（约百行），按需跳转到当前任�
 
 | 命令 | 作用 |
 | :--- | :--- |
-| `repomem scout [repo]` | 一次快扫：前置检查、盘点、推荐业务域分组、入口采样与高频考古信号 |
+| `repomem scout [repo]` | 一次快扫：前置状态、目录盘点、推荐业务域分组、入口采样、考古和有预算的文件批次 |
 | `repomem manifest [repo] [--dry-run]` | 扫描 `docs/**/*.md` 源码指针并生成/更新 `docs/.repomem-manifest.json`（`--dry-run` 仅预览不落盘） |
-| `repomem drift [repo]` | 对比每张卡片的 `watched_paths` 与 `last_verified_sha`，列出过期与新鲜卡片 |
+| `repomem verify [repo] --card docs/card.md --anchor path.ts:42=Symbol` | 对照已提交源码核验单张卡片；每个指针传一个 `--anchor` |
+| `repomem drift [repo]` | 检查提交、暂存区及工作区，区分新鲜、陈旧和未核验 |
 | `repomem lint [repo] [--fix]` | 校验 L0/L1/L2 行数上限、`file:line` 指针、Markdown 链接、清单双向一致性与卫生门禁（`--fix` 自动补全唯一短文件名） |
 
 ### 深度侦察（Agent 按需调用）
@@ -177,10 +178,15 @@ Agent 开工时**只读 `AGENTS.md`**（约百行），按需跳转到当前任�
 | `repomem preflight [repo] [--write-cbmignore]` | 检查 >2MB 非源码大文件、`.cbmignore`、可选 `codebase-memory-mcp` 状态与构建骨架 |
 | `repomem inventory [repo]` | 识别模块根目录、结构分桶、注解/装饰器频次及生产/测试代码分布 |
 | `repomem domains [repo]` | 基于命名与 Git 共变亲和度（Union-Find）将仓库聚类为业务域 |
-| `repomem trace [repo] --symbol <Symbol>` | 提取指定符号的过滤调用骨架、持久化落点与对应测试 |
+| `repomem trace [repo] --symbol <标识符或问题>` | 返回排序后的源码片段，明确提示歧义或无命中；精确标识符可选用 CBM 调用证据 |
 | `repomem archaeology [repo] [--domain <stem> \| --mechanism <name> \| --path <dir>]` | 挖掘 Git 历史中的高频修复热点、回滚记录、隐性共变文件对与警示注释 |
 
-> **从 `repo-xray` 无缝迁移：** 若仓库仍保留旧版 `docs/.xray-manifest.json`，`repomem drift` 与 `repomem lint` 会自动兼容读取。运行一次 `repomem manifest` 即可无损升级至 `docs/.repomem-manifest.json`。
+> **迁移**：仍可读取旧版 `docs/.xray-manifest.json`。`manifest` 只登记卡片，不推进单卡验证提交。带日期但没有显式锚点证明的旧卡会标为未核验；源码确已变化的旧卡仍可判为陈旧。
+
+`verify` 要求给同一张卡的每个源码指针提供准确的标识符，提交后的源码与工作区必须一致。它只证明对应位置确有该标识符；文档结论仍须人或 Agent 复核。没有直接源码锚点的目录卡可保留为未核验。`drift` 在陈旧、未核验或无法读取证据时退出 1，不能将格式检查通过当作内容已核验。
+
+**怎么读 trace 的结果。** 无 CBM 时优先找声明并给出源码位置，不用首个同名文件代替声明。整句问题可以返回基于关键词的线索，不能据此断言完整调用链。遇到无命中，换成准确标识符或代码里出现的 2–3 个关键词；先确认扫描上限，再判断是否能排除整个仓库。
+
 
 ---
 
