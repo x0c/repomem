@@ -143,7 +143,6 @@ When the agent finishes, `repomem lint --fix` verifies every `file:line` pointer
 ```text
 repo-root/
 ├── AGENTS.md                       # Tier-0 router: boundaries, build/test commands, domain index
-├── CLAUDE.md                       # Optional @AGENTS.md shim or symlink
 └── docs/
     ├── .repomem-manifest.json      # Machine-tracked watched_paths & last_verified_sha per card
     └── domains/

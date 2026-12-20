@@ -143,7 +143,6 @@ Agent 完成后，`repomem lint --fix` 会自动核验所有 `file:line` 指针�
 ```text
 repo-root/
 ├── AGENTS.md                       # Tier-0 路由入口：边界、构建/测试命令、各业务域索引
-├── CLAUDE.md                       # 可选 @AGENTS.md 垫片或软链
 └── docs/
     ├── .repomem-manifest.json      # 机器维护的卡片清单（watched_paths 与 last_verified_sha）
     └── domains/
