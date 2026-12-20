@@ -199,4 +199,4 @@ Agent 开工时**只读 `AGENTS.md`**（约百行），按需跳转到当前任�
 
 ## 开源协议
 
-[MIT](LICENSE)
+[MITNC-1.0](LICENSE)

@@ -198,4 +198,4 @@ All commands default `[repo]` to `.` (the current working directory) and output 
 
 ## License
 
-[MIT](LICENSE)
+[MITNC-1.0](LICENSE)
