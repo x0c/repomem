@@ -1,5 +1,9 @@
 # repomem
 
+<!-- no-claude-badge:start -->
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-dc2626.svg)](./LICENSE) [![Anthropic Claude: Prohibited](https://img.shields.io/badge/Anthropic_Claude-Prohibited-dc2626.svg)](./LICENSE)
+<!-- no-claude-badge:end -->
+
 [中文文档](README.zh-CN.md)
 
 **Give your coding agent an actual engineering memory—not another bloated wall of stale Markdown.**
