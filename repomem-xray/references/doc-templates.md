@@ -31,7 +31,7 @@ All cards serve progressive disclosure for downstream coding agents: **capture o
 - `repomem lint [repo] [--docs-root <dir>] --fix` / `repomem drift [repo] [--docs-root <dir>]` — Deterministic gate validation with auto-repair and incremental drift detection.
 - `repomem coverage [repo] [--docs-root <dir>] [--top 20]` — Recall audit against top giant files, all-time churn hotspots, and physical modules.
 - `repomem handoff [repo] [--docs-root <dir>]` — Emit a compact deterministic continuation receipt for multi-session / multi-agent handoff.
-- `repomem outline [repo] --file <path>` — Method line spans, attribute counts, and risk flags (`sync_over_async`, `empty_catch`, `hardcoded_bypass`, `thread_sleep`) for oversized files.
+- `repomem outline [repo] --file <path>` — Method line spans, branch counts (`B`), attribute counts, and risk flags (`high_branch`, `sync_over_async`, `empty_catch`, `hardcoded_bypass`, `thread_sleep`) for oversized or high-complexity files.
 - `repomem branches [repo] [--base <ref>] [--top 20]` — Remote branch divergence census and top changed directories per active fork.
 - `repomem preflight [repo] [--write-cbmignore]` / `inventory [repo]` / `domains [repo]` — Individual recon stages on demand.
 - `repomem archaeology [repo] [--months 0] --domain <stem[,stem2]>` (or `--mechanism <name>` / `--path <dir>`) — Scoped fix-heavy hotspots, reverts, denoised co-changes, warning comments, and structural census (`--months 0` = all-time history).
