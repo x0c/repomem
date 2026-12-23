@@ -514,5 +514,41 @@ class TestLintAndDrift(unittest.TestCase):
             self.assertEqual(formatted, "Service:12")
 
 
+    def test_outline_branch_density_and_external_boundaries(self) -> None:
+        from repomem.archaeology import run_archaeology
+        from repomem.outline import run_outline
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            mod = repo / "src/sync"
+            mod.mkdir(parents=True)
+
+            # Long parameter list (>12 lines), high branch count (>=10), and `throw new` must not become fake methods
+            adapter = mod / "VendorAdapter.java"
+            params = ",\n".join(f"            int p{i}" for i in range(18))
+            branches = "\n".join(f"        if (x == {i}) {{ throw new RuntimeException(\"e\"); }}" for i in range(12))
+            adapter.write_text(
+                "public class VendorAdapter {\n"
+                "    public void handle(\n"
+                + params
+                + ")\n    {\n"
+                + branches
+                + "\n    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            out = run_outline(repo, "src/sync/VendorAdapter.java")
+            self.assertEqual(out["method_count"], 1)
+            m = out["longest_methods"][0]
+            self.assertEqual(m["name"], "handle")
+            self.assertGreaterEqual(m["branches"], 12)
+            self.assertIn("high_branch", m["risks"])
+
+            arc = run_archaeology(repo, scope_path="src/sync")
+            self.assertIn("VendorAdapter", arc.get("structural_map", {}).get("external_boundaries", []))
+
+
 if __name__ == "__main__":
     unittest.main()

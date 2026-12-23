@@ -38,8 +38,9 @@ WARNING_COMMENT_RE = re.compile(WARNING_COMMENT_PATTERN, re.IGNORECASE)
 # Universal, language-agnostic architectural role patterns for domain/mechanism structural census
 ROLE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("enums_states", re.compile(r"(enum|status|state|errorcode|errcode|constant|stage|phase)", re.IGNORECASE)),
+    ("external_boundaries", re.compile(r"(provider|adapter|agent|gateway|tactic|tac|strategy|connector|client|proxy|callback|notify)", re.IGNORECASE)),
     ("entrypoints_api", re.compile(r"(controller|endpoint|router|api|cmd|cli|listener|consumer|job|task|schedule)", re.IGNORECASE)),
-    ("persistence_sinks", re.compile(r"(repository|repo|mapper|dao|store|client|proxy|gateway)", re.IGNORECASE)),
+    ("persistence_sinks", re.compile(r"(repository|repo|mapper|dao|store)", re.IGNORECASE)),
     ("services_handlers", re.compile(r"(service|handler|manager|usecase|engine|builder|facade|component|cmp|aspect|interceptor|guard|filter|validator|calculator|resolver|publisher)", re.IGNORECASE)),
     ("entities_models", re.compile(r"(entity|model|record|detail|bill|account|setting|config|rule|transaction|transfer|merge|schema|table|pojo)", re.IGNORECASE)),
 ]
@@ -475,4 +476,12 @@ def run_archaeology(
         res["domain_file_count"] = len(allowed_files)
         res["domain_modules_spanned"] = spanned_mods
         res["structural_map"] = build_structural_census(matched_list)
+    elif scope_path:
+        prefix = scope_path.rstrip("/") + "/"
+        scoped_prod = [
+            f for f in list_repo_files(repo)
+            if classify_file(f) == "prod_source" and (f == scope_path or f.startswith(prefix))
+        ]
+        if scoped_prod:
+            res["structural_map"] = build_structural_census(scoped_prod)
     return res

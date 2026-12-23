@@ -15,6 +15,7 @@ Language-agnostic repository memory CLI and Agent Skills suite (`repomem-xray`, 
 ## Hard Constraints
 
 - **Zero external dependencies**: keep `repomem/` pure Python 3 stdlib only. Never add framework-specific adapters or third-party pip packages.
+- **Structural signals over business-pattern regexes**: keep CLI recon strictly language-agnostic and structural (Git history, `external_boundaries` role census, control-flow branch counts, accurate method span parsing). Never add per-language or business-field regex heuristics (e.g., magic status-code or tenant-ID matchers) to hunt business invariants—let the LLM extract semantic rules by reading high-branch and boundary method bodies.
 - **Identity**: all commits must use `x0c <x0c@users.noreply.github.com>` for both author and committer. Never commit with a personal or corporate git identity.
 - **Privacy**: never push company names, internal platform names, personal names, phone numbers, or internal hostnames/URLs. Keep all examples and benchmarks anonymized.
 - **Verification**: after any code or skill change, run `python3 -m unittest discover -s tests -v` and `./bin/repomem lint .` before pushing.

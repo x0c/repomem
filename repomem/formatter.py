@@ -447,11 +447,13 @@ def format_outline(d: dict[str, Any]) -> str:
         for m in d["longest_methods"][:20]:
             attrs = f" [{','.join(m['attributes'][:3])}]" if m["attributes"] else ""
             risks = f" !{','.join(m['risks'])}" if m["risks"] else ""
-            lines.append(f"  - {m['start_line']}-{m['end_line']} ({m['lines']}L) {m['name']}{attrs}{risks}")
+            br = f", {m['branches']}B" if m.get("branches") else ""
+            lines.append(f"  - {m['start_line']}-{m['end_line']} ({m['lines']}L{br}) {m['name']}{attrs}{risks}")
     if d.get("risky_methods"):
         lines.append(f"## risky_methods ({len(d['risky_methods'])})")
         for m in d["risky_methods"][:15]:
-            lines.append(f"  - {m['start_line']}-{m['end_line']} ({m['lines']}L) {m['name']} -> {', '.join(m['risks'])}")
+            br = f", {m['branches']}B" if m.get("branches") else ""
+            lines.append(f"  - {m['start_line']}-{m['end_line']} ({m['lines']}L{br}) {m['name']} -> {', '.join(m['risks'])}")
     return "\n".join(lines)
 
 
