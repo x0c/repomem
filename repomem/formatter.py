@@ -6,13 +6,25 @@ from typing import Any
 
 
 def format_preflight(d: dict[str, Any]) -> str:
+    gs = d.get("git_status") or {}
+    head_date = f" {gs['head_date']}" if gs.get("head_date") else ""
+    branch = f" branch={gs['branch']}" if gs.get("branch") else ""
     lines = [
-        f"# preflight: {d['repo']} (HEAD={d.get('git_head')})",
+        f"# preflight: {d['repo']} (HEAD={d.get('git_head')}{head_date}{branch})",
+    ]
+    if gs.get("is_stale_head"):
+        lines.append(
+            f"- WARN_STALE_HEAD: local HEAD is {gs['behind']} commits behind {gs.get('upstream')} "
+            f"(ahead={gs.get('ahead', 0)}) -> run `git pull --ff-only` before 0-to-1 xray"
+        )
+    elif gs.get("upstream"):
+        lines.append(f"- git_sync: up-to-date with {gs['upstream']} (ahead={gs.get('ahead', 0)}, behind=0)")
+    lines.extend([
         f"- cbm_project: `{d['cbm_project']}` | cbm_available={d['cbm_available']} | cbm_indexed={d['cbm_indexed']}",
         f"- build_root: {', '.join(d['build_skeleton']['root_build_files']) or '(none)'}",
         f"- top_submodules ({len(d['build_skeleton']['top_level_submodules'])}): {', '.join(d['build_skeleton']['top_level_submodules'][:20])}",
         f"- cbmignore: exists={d['cbmignore_exists']} rules={d['cbmignore_rule_count']} | large_non_source(>{d['large_files_over_mb']}MB)={d['large_non_source_count']} | uncovered={d.get('uncovered_large_count', len(d['uncovered_large_files']))}",
-    ]
+    ])
     if not d["cbm_indexed"]:
         lines.append(f"- index_cmd: `{d['recommended_index_cmd']}`")
     if d["uncovered_large_files"]:
@@ -169,7 +181,15 @@ def format_scout(d: dict[str, Any]) -> str:
         parts.append("## entrypoint_and_solution_samples\n" + "\n".join(f"  - {e}" for e in eps))
 
     ra = d.get("repo_archaeology", {})
-    arch_lines = [f"## repo_archaeology_highlights (window={ra.get('window_months', 6)}m)"]
+    hc = ra.get("history_coverage") or {}
+    win_lbl = "all-time" if ra.get("window_months", 6) <= 0 else f"{ra.get('window_months', 6)}m"
+    arch_lines = [f"## repo_archaeology_highlights (window={win_lbl})"]
+    if hc.get("all_time_commits"):
+        tip = " -> consider `archaeology --months 0` for full history" if hc.get("window_pct", 100) < 60 else ""
+        arch_lines.append(
+            f"  - history_coverage: {hc['window_commits']}/{hc['all_time_commits']} non-merge commits "
+            f"({hc['window_pct']}%) in {hc['window_months']}m window{tip}"
+        )
     for x in ra.get("fix_heavy_files", [])[:6]:
         arch_lines.append(f"  - [fix {x['fix_commits']}/{x['total_commits']}] {x['file']}")
     for r in ra.get("revert_commits", [])[:5]:
@@ -285,6 +305,66 @@ def format_manifest(d: dict[str, Any]) -> str:
 
 
 def format_verify(d: dict[str, Any]) -> str:
+    mode = d.get("mode")
+    if mode == "list-pointers":
+        if d.get("error"):
+            return f"# verify --list-pointers: ERROR {d['card']} - {d['error']}"
+        lines = [
+            f"# verify --list-pointers: {d['card']} (HEAD={d['git_head'][:12]}, pointers={d['pointer_count']}/{d['max_anchors']}, unanchorable={d['unanchorable_count']})"
+        ]
+        for row in d.get("pointers", []):
+            idents = ", ".join(row.get("identifiers", []))
+            if row.get("warning"):
+                lines.append(f"  - [WARN] {row['pointer']} | {row['warning']} | {row.get('source_line', '')}")
+            else:
+                lines.append(f"  - {row['pointer']} | idents=[{idents}] | {row.get('source_line', '')}")
+        return "\n".join(lines)
+    if mode == "list-pointers-batch":
+        if d.get("error"):
+            return f"# verify --list-pointers: ERROR - {d['error']}"
+        lines = [
+            f"# verify --list-pointers (pending): HEAD={d['git_head'][:12]} | cards={d['cards_count']} | total_pointers={d['total_pointers']} | unanchorable={d['unanchorable_count']}"
+        ]
+        if not d.get("cards"):
+            lines.append("  - No stale or unverified cards.")
+            return "\n".join(lines)
+        for card in d.get("cards", []):
+            if card.get("error"):
+                lines.append(f"## {card['card']} [ERROR] {card['error']}")
+                continue
+            lines.append(
+                f"## {card['card']} ({card.get('status', 'pending')}, pointers={card['pointer_count']}/{card['max_anchors']}, unanchorable={card['unanchorable_count']})"
+            )
+            for row in card.get("pointers", []):
+                idents = ", ".join(row.get("identifiers", []))
+                if row.get("warning"):
+                    lines.append(f"  - [WARN] {row['pointer']} | {row['warning']} | {row.get('source_line', '')}")
+                else:
+                    lines.append(f"  - {row['pointer']} | idents=[{idents}] | {row.get('source_line', '')}")
+        return "\n".join(lines)
+    if mode == "list-pointers-saved":
+        head = (d.get("git_head") or "")[:12]
+        return "\n".join([
+            f"# verify --list-pointers --save: HEAD={head} | cards={d['cards_count']} | total_pointers={d['total_pointers']} | unanchorable={d['unanchorable_count']}",
+            f"  - saved_path: {d['saved_path']}",
+            f"  - cache_dir: {d['cache_dir']} (auto-cleaned on passing `repomem verify --batch-file` or via `repomem clean`)",
+        ])
+    if mode == "batch":
+        if d.get("error"):
+            return f"# verify --batch-file: ERROR - {d['error']}"
+        status = "PASSED" if d.get("verified") else "PARTIAL/FAILED"
+        head = (d.get("git_head") or "")[:12]
+        lines = [
+            f"# verify --batch-file: {status} (HEAD={head}, verified={d['verified_count']}/{d['total_cards']}, failed={d['failed_count']})"
+        ]
+        for r in d.get("results", []):
+            if r.get("verified"):
+                lines.append(f"  - VERIFIED `{r['card']}` (anchors={r['anchors_checked']})")
+            else:
+                lines.append(f"  - FAILED `{r['card']}` - {r.get('error')}")
+        if d.get("cleaned_cache_files"):
+            lines.append("  - cleaned_cache: " + ", ".join(d["cleaned_cache_files"]))
+        return "\n".join(lines)
     if not d["verified"]:
         return f"# verify: FAILED {d['card']} - {d['error']}"
     return f"# verify: VERIFIED {d['card']} (HEAD={d['git_head'][:12]}, anchors={d['anchors_checked']})"
@@ -323,6 +403,107 @@ def format_lint(d: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def format_coverage(d: dict[str, Any]) -> str:
+    s = d["summary"]
+    lines = [
+        f"# coverage: {d['repo']} (docs_root={d['docs_root']}, docs={d['docs_scanned']})",
+        f"- prod_files: {s['covered_prod_files']}/{s['total_prod_files']} ({s['file_coverage_pct']}%) | "
+        f"prod_loc: {s['covered_prod_loc']}/{s['total_prod_loc']} ({s['loc_coverage_pct']}%)",
+        f"- top_{d['top_n']}_giants: {s['top_giant_covered']}/{s['top_giant_total']} ({s['top_giant_pct']}%) | "
+        f"top_{d['top_n']}_all_time_churn: {s['top_churn_covered']}/{s['top_churn_total']} ({s['top_churn_pct']}%)",
+    ]
+    if d.get("uncovered_modules"):
+        mods = ", ".join(f"{m['module']}({m['total_loc']}L/{m['files']}f)" for m in d["uncovered_modules"][:8])
+        lines.append(f"- uncovered_modules (0%): {mods}")
+    if d.get("uncovered_giants"):
+        lines.append(f"## uncovered_top_giants ({len(d['uncovered_giants'])})")
+        for x in d["uncovered_giants"][:10]:
+            lines.append(f"  - [{x['lines']}L | {x['commits']} commits] {x['file']}")
+    if d.get("uncovered_churn"):
+        lines.append(f"## uncovered_all_time_churn ({len(d['uncovered_churn'])})")
+        for x in d["uncovered_churn"][:10]:
+            lines.append(f"  - [{x['commits']} commits | {x['lines']}L] {x['file']}")
+    if d.get("priority_targets"):
+        lines.append("## next_priority_targets (ranked by LOC * (commits+1))")
+        for x in d["priority_targets"][:10]:
+            lines.append(f"  - [{x['lines']}L x {x['commits']}c] {x['file']}")
+    return "\n".join(lines)
+
+
+def format_outline(d: dict[str, Any]) -> str:
+    if d.get("error"):
+        return f"# outline: ERROR {d['file']} - {d['error']}"
+    lines = [
+        f"# outline: {d['file']} ({d['total_lines']} lines, types={d['type_count']}, methods={d['method_count']}, attributed={d['methods_with_attributes']})",
+    ]
+    if d.get("types"):
+        lines.append("- types: " + ", ".join(f"{t['name']}:{t['line']}" for t in d["types"][:10]))
+    if d.get("attribute_counts"):
+        lines.append("- attributes: " + ", ".join(f"{a['attribute']}:{a['count']}" for a in d["attribute_counts"][:10]))
+    if d.get("risk_summary"):
+        lines.append("- risk_flags: " + ", ".join(f"{k}={v}" for k, v in d["risk_summary"].items()))
+    if d.get("longest_methods"):
+        lines.append(f"## longest_methods (top {len(d['longest_methods'])})")
+        for m in d["longest_methods"][:20]:
+            attrs = f" [{','.join(m['attributes'][:3])}]" if m["attributes"] else ""
+            risks = f" !{','.join(m['risks'])}" if m["risks"] else ""
+            lines.append(f"  - {m['start_line']}-{m['end_line']} ({m['lines']}L) {m['name']}{attrs}{risks}")
+    if d.get("risky_methods"):
+        lines.append(f"## risky_methods ({len(d['risky_methods'])})")
+        for m in d["risky_methods"][:15]:
+            lines.append(f"  - {m['start_line']}-{m['end_line']} ({m['lines']}L) {m['name']} -> {', '.join(m['risks'])}")
+    return "\n".join(lines)
+
+
+def format_branches(d: dict[str, Any]) -> str:
+    if d.get("error"):
+        return f"# branches: ERROR - {d['error']}"
+    lines = [
+        f"# branches: {d['repo']} (base={d['base_ref']})",
+        f"- remote_branches={d['total_remote_branches']} | ahead_of_base={d['ahead_count']} | merged_or_behind={d['merged_or_behind_count']}",
+    ]
+    for b in d.get("top_ahead_branches", []):
+        dirs = ", ".join(f"{x['dir']}({x['files']})" for x in b.get("top_changed_dirs", []))
+        dir_str = f" | dirs: {dirs}" if dirs else ""
+        lines.append(f"  - {b['branch']} (+{b['ahead']}/-{b['behind']}, {b['date']}, {b['sha']}){dir_str}")
+    return "\n".join(lines)
+
+
+def format_handoff(d: dict[str, Any]) -> str:
+    gs = d["git_status"]
+    ds = d["drift_summary"]
+    cs = d["coverage_summary"]
+    mode = f"read-only external docs (`--docs-root {d['docs_root']}`)" if d["read_only_external_docs"] else "in-repo docs"
+    lines = [
+        f"# handoff: {d['repo']}",
+        f"- baseline: HEAD={gs.get('head_sha')} ({gs.get('head_date')}) branch={gs.get('branch')} | mode={mode}",
+    ]
+    if gs.get("is_stale_head"):
+        lines.append(f"- WARN_STALE_HEAD: {gs['behind']} commits behind {gs.get('upstream')} -> pull before continuing")
+    lines.append(
+        f"- memory_state: cards={ds['total_cards']} fresh={ds['fresh_count']} stale={ds['stale_count']} unverified={ds['unverified_count']}"
+    )
+    lines.append(
+        f"- recall_coverage: giants={cs['top_giant_covered']}/{cs['top_giant_total']} ({cs['top_giant_pct']}%) | "
+        f"churn={cs['top_churn_covered']}/{cs['top_churn_total']} ({cs['top_churn_pct']}%) | loc={cs['loc_coverage_pct']}%"
+    )
+    if ds.get("stale_cards"):
+        lines.append("- refresh_stale_first: " + ", ".join(ds["stale_cards"]))
+    if d.get("uncovered_modules"):
+        lines.append("- uncovered_modules: " + ", ".join(d["uncovered_modules"]))
+    if d.get("next_priority_targets"):
+        lines.append("## next_priority_targets")
+        for t in d["next_priority_targets"]:
+            lines.append(f"  - `{t['file']}` ({t['lines']}L, {t['commits']} commits) -> start with `repomem outline --file {t['file']}`")
+    return "\n".join(lines)
+
+
+def format_clean(d: dict[str, Any]) -> str:
+    if not d.get("existed"):
+        return f"# clean: nothing to remove ({d['cache_dir']})"
+    return f"# clean: removed {d['removed_files']} file(s) from {d['cache_dir']}"
+
+
 FORMATTERS = {
     "scout": format_scout,
     "preflight": format_preflight,
@@ -334,4 +515,9 @@ FORMATTERS = {
     "verify": format_verify,
     "drift": format_drift,
     "lint": format_lint,
+    "coverage": format_coverage,
+    "outline": format_outline,
+    "branches": format_branches,
+    "handoff": format_handoff,
+    "clean": format_clean,
 }

@@ -8,7 +8,7 @@ from stat import S_ISREG
 from typing import Any
 
 from .archaeology import git_change_intelligence, git_hotspots, scan_warning_comments
-from .common import classify_file, detect_module_roots, list_repo_files
+from .common import classify_file, detect_module_roots, git_history_coverage, list_repo_files
 from .domains import run_domains
 from .inventory import run_inventory
 from .preflight import run_preflight
@@ -130,6 +130,7 @@ def run_scout(repo: Path, months: int = 12, arch_months: int = 6) -> dict[str, A
     git_intel = git_change_intelligence(repo, months=arch_months)
     hotspots = git_hotspots(repo, months=arch_months, top_n=10)
     warnings = scan_warning_comments(repo, limit=12, max_per_file=1)
+    history_cov = git_history_coverage(repo, months=months)
 
     return {
         "repo": str(repo.resolve()),
@@ -141,6 +142,7 @@ def run_scout(repo: Path, months: int = 12, arch_months: int = 6) -> dict[str, A
         "entrypoint_samples": _find_entrypoint_samples(all_files),
         "repo_archaeology": {
             "window_months": arch_months,
+            "history_coverage": history_cov,
             "fix_heavy_files": git_intel["fix_heavy_files"][:8],
             "revert_commits": git_intel["revert_commits"][:6],
             "hidden_cochange_pairs": git_intel["hidden_cochange_pairs"][:6],

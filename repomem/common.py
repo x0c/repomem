@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import shutil
@@ -94,12 +95,14 @@ def run_cmd(
     args: list[str],
     cwd: str | Path,
     timeout: int = 30,
+    stdin_text: str | None = None,
 ) -> tuple[int, str, str]:
     try:
         proc = subprocess.run(
             args,
             cwd=str(cwd),
             env=augmented_env(),
+            input=stdin_text,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -127,14 +130,75 @@ def read_text_auto(path: Path) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
-def git_since_arg(repo: Path, months: int) -> str:
-    """Anchor a Git lookback window to HEAD's commit date (not wall-clock now) so stalled branches still yield history."""
+def git_since_arg(repo: Path, months: int) -> str | None:
+    """Anchor a Git lookback window to HEAD's commit date (not wall-clock now). Returns None when months <= 0 (all-time)."""
+    if months <= 0:
+        return None
     rc, out, _ = run_cmd(["git", "log", "-1", "--format=%ct", "HEAD"], cwd=repo, timeout=10)
     if rc == 0 and out.strip().isdigit():
         head_ts = int(out.strip())
         cutoff = datetime.fromtimestamp(head_ts, tz=timezone.utc) - timedelta(days=months * 30)
         return f"--since={cutoff.strftime('%Y-%m-%d')}"
     return f"--since={months} months ago"
+
+
+def git_head_status(repo: Path) -> dict[str, Any]:
+    """Inspect HEAD SHA, commit date, branch, and offline ahead/behind count vs upstream or origin default branch."""
+    rc_sha, sha, _ = run_cmd(["git", "rev-parse", "--short", "HEAD"], cwd=repo, timeout=10)
+    head_sha = sha.strip() if rc_sha == 0 else None
+    rc_dt, dt, _ = run_cmd(["git", "log", "-1", "--format=%cs", "HEAD"], cwd=repo, timeout=10)
+    head_date = dt.strip() if rc_dt == 0 else None
+    rc_br, br, _ = run_cmd(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=repo, timeout=10)
+    branch = br.strip() if rc_br == 0 else None
+
+    upstream: str | None = None
+    rc_up, up, _ = run_cmd(["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], cwd=repo, timeout=10)
+    if rc_up == 0 and up.strip():
+        upstream = up.strip()
+    else:
+        for cand in ("origin/main", "origin/master"):
+            rc_c, _, _ = run_cmd(["git", "rev-parse", "--verify", "--quiet", cand], cwd=repo, timeout=10)
+            if rc_c == 0:
+                upstream = cand
+                break
+
+    ahead = 0
+    behind = 0
+    if head_sha and upstream:
+        rc_ab, ab, _ = run_cmd(["git", "rev-list", "--left-right", "--count", f"HEAD...{upstream}"], cwd=repo, timeout=10)
+        if rc_ab == 0 and ab.strip():
+            parts = ab.strip().split()
+            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                ahead, behind = int(parts[0]), int(parts[1])
+
+    return {
+        "head_sha": head_sha,
+        "head_date": head_date,
+        "branch": branch,
+        "upstream": upstream,
+        "ahead": ahead,
+        "behind": behind,
+        "is_stale_head": behind > 0,
+    }
+
+
+def git_history_coverage(repo: Path, months: int) -> dict[str, Any]:
+    """Compare non-merge commit count in the lookback window vs all-time history."""
+    rc_all, out_all, _ = run_cmd(["git", "rev-list", "--count", "--no-merges", "HEAD"], cwd=repo, timeout=15)
+    all_time = int(out_all.strip()) if rc_all == 0 and out_all.strip().isdigit() else 0
+    since_arg = git_since_arg(repo, months)
+    if since_arg is None:
+        window_commits = all_time
+    else:
+        rc_w, out_w, _ = run_cmd(["git", "rev-list", "--count", "--no-merges", since_arg, "HEAD"], cwd=repo, timeout=15)
+        window_commits = int(out_w.strip()) if rc_w == 0 and out_w.strip().isdigit() else 0
+    pct = round(100.0 * window_commits / all_time, 1) if all_time > 0 else 100.0
+    return {
+        "window_months": months,
+        "window_commits": window_commits,
+        "all_time_commits": all_time,
+        "window_pct": pct,
+    }
 
 
 def same_language_family(ext_a: str, ext_b: str) -> bool:
@@ -286,17 +350,19 @@ def cbm_project_name(repo: Path) -> str:
 def cbm_cli(tool_name: str, payload: dict[str, Any] | None = None, cwd: Path | None = None, timeout: int = 30) -> dict[str, Any]:
     """Invoke codebase-memory-mcp CLI mode if available; return structured status otherwise."""
     cbm_bin = which_tool("codebase-memory-mcp")
+    eff_payload = dict(payload) if payload is not None else None
+    if tool_name == "query_graph" and eff_payload is not None and "format" not in eff_payload:
+        eff_payload["format"] = "json"
     if not cbm_bin:
         return {
             "available": False,
             "error": "codebase-memory-mcp not found in PATH",
-            "command": f"codebase-memory-mcp cli {tool_name} '{json.dumps(payload or {}, ensure_ascii=False)}'",
+            "command": f"codebase-memory-mcp cli --quiet {tool_name}",
         }
 
-    args = [cbm_bin, "cli", tool_name]
-    if payload is not None:
-        args.append(json.dumps(payload, ensure_ascii=False))
-    rc, out, err = run_cmd(args, cwd=cwd or Path.cwd(), timeout=timeout)
+    args = [cbm_bin, "cli", "--quiet", tool_name]
+    stdin_text = json.dumps(eff_payload, ensure_ascii=False) if eff_payload else None
+    rc, out, err = run_cmd(args, cwd=cwd or Path.cwd(), timeout=timeout, stdin_text=stdin_text)
     if rc != 0:
         return {
             "available": True,
@@ -314,3 +380,38 @@ def cbm_cli(tool_name: str, payload: dict[str, Any] | None = None, cwd: Path | N
 
 def emit_json(obj: Any) -> None:
     print(json.dumps(obj, ensure_ascii=False, indent=2))
+
+
+def run_cache_dir(repo: Path, create: bool = False) -> Path:
+    """Return the CLI-managed per-repo cache directory outside the repo and outside /tmp."""
+    resolved = repo.resolve()
+    xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
+    base = Path(xdg).expanduser() if xdg else (Path.home() / ".cache")
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", resolved.name).strip("-") or "repo"
+    short_hash = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:8]
+    target = base / "repomem" / f"{slug}-{short_hash}"
+    if create:
+        target.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def clean_run_cache(repo: Path) -> dict[str, Any]:
+    """Remove all CLI-managed process files for the target repository."""
+    target = run_cache_dir(repo, create=False)
+    if not target.exists():
+        return {"cache_dir": str(target), "existed": False, "removed_files": 0}
+    removed = 0
+    for item in sorted(target.rglob("*"), reverse=True):
+        try:
+            if item.is_file() or item.is_symlink():
+                item.unlink()
+                removed += 1
+            elif item.is_dir():
+                item.rmdir()
+        except OSError:
+            pass
+    try:
+        target.rmdir()
+    except OSError:
+        pass
+    return {"cache_dir": str(target), "existed": True, "removed_files": removed}

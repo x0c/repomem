@@ -88,7 +88,7 @@ def parse_file_level_git_history(
     rc, out, _ = run_cmd(
         [
             "git", "log",
-            since_arg,
+            *([since_arg] if since_arg else []),
             "--no-merges",
             "--name-only",
             "--pretty=format:===COMMIT===",

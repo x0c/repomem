@@ -77,7 +77,8 @@ def git_hotspots(
     allowed_files: set[str] | None = None,
     top_n: int = 25,
 ) -> list[dict[str, Any]]:
-    cmd = ["git", "log", git_since_arg(repo, months), "--no-merges", "--name-only", "--pretty=format:"]
+    since_arg = git_since_arg(repo, months)
+    cmd = ["git", "log"] + ([since_arg] if since_arg else []) + ["--no-merges", "--name-only", "--pretty=format:"]
     if scope_path:
         cmd.extend(["--", scope_path])
     rc, out, _ = run_cmd(cmd, cwd=repo, timeout=25)
@@ -104,10 +105,11 @@ def git_fix_archaeology(
     limit: int = 35,
 ) -> list[dict[str, Any]]:
     since_arg = git_since_arg(repo, months)
+    since_opts = [since_arg] if since_arg else []
     if allowed_files is not None:
         cmd = [
             "git", "log",
-            since_arg,
+            *since_opts,
             "--no-merges",
             "--name-only",
             "--date=short",
@@ -135,7 +137,7 @@ def git_fix_archaeology(
 
     cmd = [
         "git", "log",
-        since_arg,
+        *since_opts,
         "--no-merges",
         "--date=short",
         "--pretty=format:%h\t%ad\t%s",
@@ -167,10 +169,11 @@ def git_change_intelligence(
     max_commits: int = 600,
 ) -> dict[str, Any]:
     """Mine denoised fix-heavy files, true revert commits, and hidden cross-dir co-change pairs."""
+    since_arg = git_since_arg(repo, months)
     cmd = [
         "git", "log",
         f"-n{max_commits}",
-        git_since_arg(repo, months),
+        *([since_arg] if since_arg else []),
         "--no-merges",
         "--name-only",
         "--date=short",

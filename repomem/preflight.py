@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .common import IGNORED_DIRS, SOURCE_EXTS, cbm_cli, cbm_project_name, run_cmd
+from .common import IGNORED_DIRS, SOURCE_EXTS, cbm_cli, cbm_project_name, git_head_status, run_cmd
 
 BUILD_MARKERS = {
     "pom.xml": "maven",
@@ -153,8 +153,8 @@ def run_preflight(repo: Path, threshold_mb: float = 2.0, write_cbmignore: bool =
         p.write_text(existing.rstrip() + "\n" + "\n".join(additions) + "\n", encoding="utf-8")
         cbmignore_updated = True
 
-    rc, sha, _ = run_cmd(["git", "rev-parse", "--short", "HEAD"], cwd=repo)
-    head_sha = sha.strip() if rc == 0 else None
+    git_status = git_head_status(repo)
+    head_sha = git_status.get("head_sha")
 
     proj_name = cbm_project_name(repo)
     cbm_projects = cbm_cli("list_projects", {}, cwd=repo, timeout=15)
@@ -166,12 +166,13 @@ def run_preflight(repo: Path, threshold_mb: float = 2.0, write_cbmignore: bool =
     return {
         "repo": str(repo.resolve()),
         "git_head": head_sha,
+        "git_status": git_status,
         "cbm_project": proj_name,
         "cbm_available": cbm_projects.get("available", False),
         "cbm_indexed": cbm_indexed,
         "recommended_index_cmd": (
-            f"codebase-memory-mcp cli index_repository "
-            f"'{{\"repo_path\": \"{repo.resolve()}\", \"async\": true}}'"
+            f"codebase-memory-mcp cli --quiet index_repository "
+            f"--repo-path {repo.resolve()} --async true"
         ),
         "build_skeleton": detect_build_skeleton(repo),
         "cbmignore_exists": (repo / ".cbmignore").exists(),

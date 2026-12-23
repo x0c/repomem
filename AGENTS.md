@@ -5,7 +5,7 @@ Language-agnostic repository memory CLI and Agent Skills suite (`repomem-xray`, 
 ## Repository Layout
 
 - `bin/repomem` & `pyproject.toml` — executable wrapper and zero-dependency PEP 621 package metadata for the pure Python 3 stdlib CLI.
-- `repomem/` — CLI package (`cli.py`, `scout.py`, `preflight.py`, `inventory.py`, `domains.py`, `trace.py`, `archaeology.py`, `docs_ops.py`, `common.py`, `formatter.py`).
+- `repomem/` — CLI package (`cli.py`, `scout.py`, `preflight.py`, `inventory.py`, `domains.py`, `trace.py`, `archaeology.py`, `coverage.py`, `outline.py`, `branches.py`, `docs_ops.py`, `freshness.py`, `common.py`, `formatter.py`).
 - `repomem-xray/` — Skill for 0→1 unfamiliar repo reverse-engineering and incremental `drift` refresh.
 - `repomem-sync/` — Skill for in-session / close-out capture of decisions, corrections, troubleshooting detours, and Q&A.
 - `repomem-compact/` — Skill for mid/late-stage card splitting, deduplication, and retiring obsolete content with anti-over-compression guards.

@@ -24,11 +24,17 @@ All cards serve progressive disclosure for downstream coding agents: **capture o
 
 ## `repomem` CLI Quick Reference (`[repo]` defaults to `.`)
 
-- `repomem scout [repo]` — One-shot high-level recon (`preflight` + `inventory` + `domains` + entrypoint samples + top archaeology).
-- `repomem manifest [repo] [--dry-run]` — Scan `docs/**/*.md` pointers and generate/update `docs/.repomem-manifest.json`.
-- `repomem lint [repo] --fix` / `repomem drift [repo]` — Deterministic gate validation with auto-repair and incremental drift detection.
+- `repomem scout [repo]` — One-shot high-level recon (`preflight` + `HEAD` freshness + `inventory` + `domains` + entrypoint samples + top archaeology + history window coverage).
+- `repomem manifest [repo] [--docs-root <dir>] [--dry-run]` — Scan `docs/**/*.md` pointers and generate/update `docs/.repomem-manifest.json`.
+- `repomem verify [repo] [--docs-root <dir>] [--card <doc>] [--list-pointers [--save] | --anchor <path:line=Symbol> | --anchors-file <file|-> | --batch-file <json|->]` — Inspect extracted pointers (`--list-pointers --save` writes to CLI-managed cache) or batch-verify reviewed cards (auto-cleans cached files on pass).
+- `repomem clean [repo]` — Remove CLI-managed temporary process files (`~/.cache/repomem/<repo>/`) for this repository.
+- `repomem lint [repo] [--docs-root <dir>] --fix` / `repomem drift [repo] [--docs-root <dir>]` — Deterministic gate validation with auto-repair and incremental drift detection.
+- `repomem coverage [repo] [--docs-root <dir>] [--top 20]` — Recall audit against top giant files, all-time churn hotspots, and physical modules.
+- `repomem handoff [repo] [--docs-root <dir>]` — Emit a compact deterministic continuation receipt for multi-session / multi-agent handoff.
+- `repomem outline [repo] --file <path>` — Method line spans, attribute counts, and risk flags (`sync_over_async`, `empty_catch`, `hardcoded_bypass`, `thread_sleep`) for oversized files.
+- `repomem branches [repo] [--base <ref>] [--top 20]` — Remote branch divergence census and top changed directories per active fork.
 - `repomem preflight [repo] [--write-cbmignore]` / `inventory [repo]` / `domains [repo]` — Individual recon stages on demand.
-- `repomem archaeology [repo] --domain <stem[,stem2]>` (or `--mechanism <name>` / `--path <dir>`) — Scoped fix-heavy hotspots, reverts, denoised co-changes, warning comments, and structural census.
+- `repomem archaeology [repo] [--months 0] --domain <stem[,stem2]>` (or `--mechanism <name>` / `--path <dir>`) — Scoped fix-heavy hotspots, reverts, denoised co-changes, warning comments, and structural census (`--months 0` = all-time history).
 - `repomem trace [repo] --symbol <Symbol>` — Filtered call skeleton, persistence sinks, and paired tests for a single symbol.
 
 ## `repomem lint` Deterministic Gates
@@ -36,6 +42,6 @@ All cards serve progressive disclosure for downstream coding agents: **capture o
 1. **Line caps**: L0 <= 120, L1 <= 120, L2 <= 250.
 2. **Pointer reachability (backticked and unbackticked)**: Every `path:line` must be a full repo-relative path that exists with an in-range line number; `--fix` auto-expands unique bare filenames in place.
 3. **Relative Markdown links**: Every relative link must resolve to an existing file.
-4. **Evidence tags**: `invariants.md` must explicitly contain `[FACT]` / `[INFERRED]` markers.
+4. **Evidence tags & signal hygiene**: `invariants.md` and `docs/mechanisms/*.md` must contain `[FACT]` / `[INFERRED]` markers; warns on `pointer_stuffing` (L1 > 12 pointers, L2 > 35 pointers or high pointer-to-line ratio) and `card_bloat` (card count exceeding repo-size budget).
 5. **Manifest bidirectionality**: Every manifest card must exist on disk, and every `docs/**/*.md` file must be registered in the manifest.
 6. **Naming & hygiene**: Rejects leftover `.repomem-notes/` / `.xray-notes/` scratch folders and vague `*_GUIDE.md` filenames.

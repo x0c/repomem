@@ -18,7 +18,7 @@ ABBREVIATED_COMMIT_RE = re.compile(r"[0-9a-f]{4,64}\Z")
 HASH_RE = re.compile(r"[0-9a-f]{64}\Z")
 ANCHOR_RE = re.compile(r"([^:=]+):(\d+)(?:-(\d+))?=([^\W\d]\w*)\Z")
 MAX_EVIDENCE_BYTES = 2 * 1024 * 1024
-MAX_ANCHORS = 64
+MAX_ANCHORS = 128
 # Remove common comments and quoted literals without changing line numbers.
 NON_CODE_RE = re.compile(
     r'/\*[\s\S]*?(?:\*/|\Z)|<!--[\s\S]*?(?:-->|\Z)'

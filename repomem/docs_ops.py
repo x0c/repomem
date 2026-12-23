@@ -7,9 +7,9 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .common import read_text_auto, run_cmd
+from .common import run_cache_dir, classify_file, list_repo_files, read_text_auto, run_cmd
 from .freshness import (
-    MAX_ANCHORS, anchor_text, bounded_read, digest, git_changed, git_head,
+    MAX_ANCHORS, NON_CODE_RE, anchor_text, bounded_read, digest, git_changed, git_head,
     parse_anchor, proof_metadata, resolve_commit, safe_relative, tracked_bytes, write_manifest,
 )
 
@@ -28,6 +28,19 @@ BARE_PATH_POINTER_RE = re.compile(
 MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)#]+)(?:#[^)]+)?\)")
 LINK_POINTER_RE = re.compile(r"([A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,8}):(\d+)(?:-(\d+))?")
 SYMBOL_TOKEN_RE = re.compile(r"`([A-Z][A-Za-z0-9_]{2,40})`")
+_IPV4_OR_VERSION_RE = re.compile(r"^v?\d+(?:\.\d+)+$")
+_NON_SOURCE_HOST_TLDS = (".com", ".org", ".cn", ".gov", ".edu", ".local", ".internal", ".localhost")
+_CODE_IDENT_RE = re.compile(r"(?<![\w$])([^\W\d]\w*)(?![\w$])")
+
+
+def _is_non_source_pointer(fpath: str) -> bool:
+    """Return True for IPv4:port, dotted version:num, or bare hostname:port tokens that are not source paths."""
+    low = fpath.lower()
+    if _IPV4_OR_VERSION_RE.fullmatch(low):
+        return True
+    if "/" not in low and any(low.endswith(tld) for tld in _NON_SOURCE_HOST_TLDS):
+        return True
+    return False
 FORBIDDEN_GUIDE_RE = re.compile(r"_GUIDE\.md$", re.IGNORECASE)
 _SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build", "target", "__pycache__"}
 
@@ -86,10 +99,13 @@ def _iter_pointers(text: str) -> list[tuple[str, int, int, tuple[int, int]]]:
     seen_spans: list[tuple[int, int]] = []
 
     for m in BACKTICK_POINTER_RE.finditer(text):
+        fpath = m.group(1)
+        if _is_non_source_pointer(fpath):
+            continue
         start_l = int(m.group(2))
         end_l = int(m.group(3)) if m.group(3) else start_l
         span = m.span(1)
-        found.append((m.group(1), start_l, end_l, span))
+        found.append((fpath, start_l, end_l, span))
         seen_spans.append(m.span(0))
 
     for m in BARE_PATH_POINTER_RE.finditer(text):
@@ -100,9 +116,12 @@ def _iter_pointers(text: str) -> list[tuple[str, int, int, tuple[int, int]]]:
         prefix = text[max(0, s0 - 10):s0]
         if "://" in prefix:
             continue
+        fpath = m.group(1)
+        if _is_non_source_pointer(fpath):
+            continue
         start_l = int(m.group(2))
         end_l = int(m.group(3)) if m.group(3) else start_l
-        found.append((m.group(1), start_l, end_l, m.span(1)))
+        found.append((fpath, start_l, end_l, m.span(1)))
 
     return found
 
@@ -139,7 +158,8 @@ def _pointers(data: bytes) -> set[tuple[str, int, int]]:
         m = LINK_POINTER_RE.fullmatch(target.strip())
         if m:
             path, first, last = m.groups()
-            pointers.add((path, int(first), int(last or first)))
+            if not _is_non_source_pointer(path):
+                pointers.add((path, int(first), int(last or first)))
     return pointers
 
 
@@ -214,8 +234,23 @@ def run_verify(repo: Path, card: str, anchors: list[str], docs_root: Path | None
         data = bounded_read(doc)
         pointers = _pointers(data)
         parsed = [parse_anchor(a) for a in anchors]
-        if len(parsed) != len(pointers) or {a[:3] for a in parsed} != pointers:
-            raise ValueError("explicit anchors must cover each documented file:line pointer exactly once")
+        supplied = {a[:3] for a in parsed}
+        if len(parsed) != len(pointers) or supplied != pointers:
+            def _fmt_ptr(p: tuple[str, int, int]) -> str:
+                return f"{p[0]}:{p[1]}" if p[1] == p[2] else f"{p[0]}:{p[1]}-{p[2]}"
+            missing = [_fmt_ptr(p) for p in sorted(pointers - supplied)]
+            extra = [_fmt_ptr(p) for p in sorted(supplied - pointers)]
+            parts = []
+            if missing:
+                parts.append(f"missing({len(missing)}): {', '.join(missing[:8])}")
+            if extra:
+                parts.append(f"extra({len(extra)}): {', '.join(extra[:8])}")
+            if len(parsed) != len(supplied):
+                parts.append("duplicate anchors supplied")
+            detail = f" ({'; '.join(parts)})" if parts else ""
+            raise ValueError(
+                f"explicit anchors must cover each documented file:line pointer exactly once{detail}"
+            )
         head_sha = git_head(repo)
         if not head_sha:
             raise ValueError("no check-out commit to verify against")
@@ -250,6 +285,185 @@ def run_verify(repo: Path, card: str, anchors: list[str], docs_root: Path | None
     except (OSError, ValueError) as exc:
         return {"card": card, "verified": False, "error": str(exc)}
     return {"card": card, "verified": True, "git_head": head_sha, "anchors_checked": len(items)}
+
+
+def run_verify_list_pointers(repo: Path, card: str, docs_root: Path | None = None) -> dict[str, Any]:
+    """Read-only helper: list documented pointers in one card with committed source lines and code identifiers."""
+    root = docs_root or repo
+    try:
+        doc = safe_relative(root, card)
+        data = bounded_read(doc)
+        pointers = sorted(_pointers(data))
+        head_sha = git_head(repo)
+        if not head_sha:
+            raise ValueError("no check-out commit to inspect against")
+        cache: dict[str, tuple[list[str], list[str]]] = {}
+        rows: list[dict[str, Any]] = []
+        unanchorable = 0
+        for fpath, first, last in pointers:
+            ptr_str = f"{fpath}:{first}" if first == last else f"{fpath}:{first}-{last}"
+            row: dict[str, Any] = {"pointer": ptr_str, "path": fpath, "start": first, "end": last}
+            try:
+                if fpath not in cache:
+                    blob = tracked_bytes(repo, fpath, head_sha)
+                    raw_text = blob.decode("utf-8", errors="replace")
+                    stripped = NON_CODE_RE.sub(lambda m: " " + "\n" * m[0].count("\n"), raw_text)
+                    cache[fpath] = (raw_text.splitlines(), stripped.splitlines())
+                raw_lines, code_lines = cache[fpath]
+                if not (1 <= first <= last <= len(raw_lines)):
+                    row["warning"] = f"line out of range (file has {len(raw_lines)} lines)"
+                    row["identifiers"] = []
+                    unanchorable += 1
+                else:
+                    row["source_line"] = raw_lines[first - 1].strip()[:120]
+                    idents: list[str] = []
+                    for ln in code_lines[first - 1:last]:
+                        for m in _CODE_IDENT_RE.finditer(ln):
+                            tok = m.group(1)
+                            if tok not in idents:
+                                idents.append(tok)
+                            if len(idents) >= 5:
+                                break
+                        if len(idents) >= 5:
+                            break
+                    row["identifiers"] = idents
+                    if not idents:
+                        row["warning"] = "no code identifier on line (comment/blank/literal only)"
+                        unanchorable += 1
+            except ValueError as exc:
+                row["warning"] = str(exc)
+                row["identifiers"] = []
+                unanchorable += 1
+            rows.append(row)
+        return {
+            "card": card,
+            "mode": "list-pointers",
+            "verified": False,
+            "git_head": head_sha,
+            "pointer_count": len(rows),
+            "max_anchors": MAX_ANCHORS,
+            "unanchorable_count": unanchorable,
+            "pointers": rows,
+        }
+    except (OSError, ValueError) as exc:
+        return {"card": card, "mode": "list-pointers", "verified": False, "error": str(exc)}
+
+
+def run_verify_list_pointers_batch(repo: Path, docs_root: Path | None = None) -> dict[str, Any]:
+    """Read-only helper: list documented pointers across all unverified or stale registered cards."""
+    root = docs_root or repo
+    try:
+        drift = run_drift(repo, docs_root=docs_root)
+        if drift.get("error"):
+            raise ValueError(drift["error"])
+        head_sha = drift.get("git_head") or git_head(repo)
+        if not head_sha:
+            raise ValueError("no check-out commit to inspect against")
+        pending_docs: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for item in drift.get("stale_cards", []):
+            doc = item["doc"]
+            if doc not in seen:
+                pending_docs.append((doc, "stale"))
+                seen.add(doc)
+        for item in drift.get("unverified_cards", []):
+            doc = item["doc"]
+            if doc not in seen:
+                pending_docs.append((doc, "unverified"))
+                seen.add(doc)
+        cards_out: list[dict[str, Any]] = []
+        total_ptrs = 0
+        total_unanchorable = 0
+        for doc, status in pending_docs:
+            res = run_verify_list_pointers(repo, doc, docs_root=docs_root)
+            res["status"] = status
+            cards_out.append(res)
+            total_ptrs += int(res.get("pointer_count", 0))
+            total_unanchorable += int(res.get("unanchorable_count", 0))
+        return {
+            "mode": "list-pointers-batch",
+            "verified": False,
+            "git_head": head_sha,
+            "cards_count": len(cards_out),
+            "total_pointers": total_ptrs,
+            "unanchorable_count": total_unanchorable,
+            "cards": cards_out,
+        }
+    except (OSError, ValueError) as exc:
+        return {"mode": "list-pointers-batch", "verified": False, "error": str(exc)}
+
+
+def run_verify_batch(
+    repo: Path, card_anchors: dict[str, list[str]], docs_root: Path | None = None
+) -> dict[str, Any]:
+    """Verify multiple registered cards in one call using the exact same explicit-anchor proof rules."""
+    if not isinstance(card_anchors, dict) or not card_anchors:
+        return {
+            "mode": "batch",
+            "verified": False,
+            "error": "batch input must be a non-empty JSON object mapping card paths to anchor lists",
+        }
+    results: list[dict[str, Any]] = []
+    verified_count = 0
+    failed_count = 0
+    head_sha = git_head(repo) or ""
+    for card, anchors in card_anchors.items():
+        if not isinstance(card, str) or not isinstance(anchors, list) or not all(isinstance(a, str) for a in anchors):
+            results.append({
+                "card": str(card),
+                "verified": False,
+                "error": "each entry must map a card path string to a list of PATH:LINE[-END]=IDENTIFIER strings",
+            })
+            failed_count += 1
+            continue
+        res = run_verify(repo, card, anchors, docs_root=docs_root)
+        results.append(res)
+        if res.get("verified"):
+            verified_count += 1
+            if res.get("git_head"):
+                head_sha = res["git_head"]
+        else:
+            failed_count += 1
+    return {
+        "mode": "batch",
+        "verified": failed_count == 0 and verified_count > 0,
+        "git_head": head_sha,
+        "total_cards": len(results),
+        "verified_count": verified_count,
+        "failed_count": failed_count,
+        "results": results,
+    }
+
+
+def cleanup_verify_cache(repo: Path, batch_file_path: Path | None = None) -> list[str]:
+    """Auto-remove CLI-managed verify pointer lists (and cached batch file) after a passing verify."""
+    cache_dir = run_cache_dir(repo, create=False)
+    if not cache_dir.exists():
+        return []
+    cache_resolved = cache_dir.resolve()
+    removed: list[str] = []
+    for p in sorted(cache_dir.glob("verify-pointers.*")):
+        if p.is_file():
+            try:
+                p.unlink()
+                removed.append(p.name)
+            except OSError:
+                pass
+    if batch_file_path is not None:
+        try:
+            bf_resolved = batch_file_path.resolve()
+            if bf_resolved.is_file() and cache_resolved in bf_resolved.parents:
+                bf_resolved.unlink()
+                if bf_resolved.name not in removed:
+                    removed.append(bf_resolved.name)
+        except OSError:
+            pass
+    try:
+        if not any(cache_dir.iterdir()):
+            cache_dir.rmdir()
+    except OSError:
+        pass
+    return removed
 
 
 def run_drift(repo: Path, docs_root: Path | None = None) -> dict[str, Any]:
@@ -471,7 +685,29 @@ def run_lint(repo: Path, docs_root: Path | None = None, fix: bool = False) -> di
                 })
 
         # Check both backticked and bare file:line pointers against actual source repo
-        for fpath, start_l, end_l, _span in _iter_pointers(text):
+        doc_pointers = _iter_pointers(text)
+        non_empty_lines = sum(1 for ln in lines if ln.strip())
+        if tier == "L1" and len(doc_pointers) > 12:
+            warnings.append({
+                "doc": rel_doc,
+                "rule": "pointer_stuffing",
+                "message": (
+                    f"L1 card has {len(doc_pointers)} file:line pointers (recommended <= 12); "
+                    "keep L1 high-level and move granular line anchors to L2"
+                ),
+            })
+        elif tier == "L2" and (
+            len(doc_pointers) > 35 or (len(doc_pointers) >= 25 and non_empty_lines > 0 and len(doc_pointers) > non_empty_lines * 0.7)
+        ):
+            warnings.append({
+                "doc": rel_doc,
+                "rule": "pointer_stuffing",
+                "message": (
+                    f"High pointer density ({len(doc_pointers)} pointers in {non_empty_lines} non-empty lines); "
+                    "anchor only 1-2 key file:line pointers per invariant to avoid brittle drift"
+                ),
+            })
+        for fpath, start_l, end_l, _span in doc_pointers:
             src = repo / fpath
             if not src.exists():
                 if repo_index is None:
@@ -498,14 +734,14 @@ def run_lint(repo: Path, docs_root: Path | None = None, fix: bool = False) -> di
                     "message": f"Line range {start_l}-{end_l} out of bounds for {fpath} ({max_lines} lines)",
                 })
 
-        # Check evidence tags on invariants cards
-        if doc_path.name == "invariants.md":
+        # Check evidence tags on invariants and mechanism cards
+        if doc_path.name == "invariants.md" or rel_doc.startswith("docs/mechanisms/"):
             has_tags = ("[FACT]" in text) or ("[INFERRED]" in text)
             if not has_tags:
                 warnings.append({
                     "doc": rel_doc,
                     "rule": "missing_evidence_tags",
-                    "message": "invariants.md should distinguish [FACT] and [INFERRED] claims",
+                    "message": f"{rel_doc} should distinguish [FACT] and [INFERRED] claims",
                 })
 
     # Bidirectional manifest <-> disk check
@@ -536,6 +772,22 @@ def run_lint(repo: Path, docs_root: Path | None = None, fix: bool = False) -> di
                 "rule": "invalid_manifest_json",
                 "message": f"Invalid JSON in manifest: {exc}",
             })
+
+    # Check progressive-disclosure card budget against production file count
+    if disk_docs_under_docs:
+        prod_count = sum(1 for f in list_repo_files(repo) if classify_file(f) == "prod_source")
+        if prod_count > 0:
+            card_budget = max(10, prod_count // 2)
+            if len(disk_docs_under_docs) > card_budget:
+                warnings.append({
+                    "doc": "docs/",
+                    "rule": "card_bloat",
+                    "message": (
+                        f"Card count ({len(disk_docs_under_docs)}) exceeds progressive-disclosure budget "
+                        f"for {prod_count} production files (recommended <= {card_budget}); "
+                        "merge thin/overlapping cards instead of writing one card per file"
+                    ),
+                })
 
     return {
         "repo": str(repo.resolve()),
