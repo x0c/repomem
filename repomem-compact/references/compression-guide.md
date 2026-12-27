@@ -1,53 +1,44 @@
 # Compression Playbook (Agent-First)
 
-**Intended reader: an AI coding agent**, not a human brochure reader.
+**Intended reader: an unfamiliar AI coding agent**, not a human brochure reader.
 
-## Core Criterion
+## Core Rubric
 
-**Would deleting or shortening this sentence change the agent's action or judgment?** Check three sub-criteria:
+Ask of every clause: **"Would deleting or shortening this change an unfamiliar agent's action or judgment?"**
 
-1. **Routing:** Helps locate the right file/class/method/config? Keep (prefer structured).
-2. **Decision:** Flips whether the agent chooses plan A vs plan B, or prevents a bug or wasted detour? Keep as an explicit rule/invariant.
-3. **Verification:** Gives an executable command/check or invalidates a false shortcut? Keep verbatim.
+1. **Routing**: Locates the right file, symbol, or config → keep (prefer structured form).
+2. **Decision**: Flips plan A vs. B, prevents a regression, or averts a wasted detour → keep as an explicit invariant.
+3. **Verification**: Gives an executable check or invalidates a false shortcut → keep verbatim.
 
-Hits none of the three → safe to delete. **Goal is removing bloat/duplication/drift, not minimizing line count**: once a card is well under its cap and clean, stop trimming rather than compressing away context.
+Hits none of the three → safe to delete. **Optimize for eliminating bloat, duplication, and drift—not minimizing line count**: stop trimming once a card is cleanly under cap.
 
-## Form Conversion (Compress Without Losing Signal)
+## Form Conversion (Denser Without Losing Signal)
 
 | Original form | Compressed form | Why |
 |---|---|---|
 | Narrative call flow (≥ 3 lines) | `A.method() → B.method() → C.method()` | Direct routing |
 | Prose explaining fields/branches | Compact Markdown table (`\| condition \| branch \| result \|`) | Faster scanning, fewer tokens |
 | Paragraph explaining one config key | `` `config.key = value` // effect `` | Code-level precision |
-| Repeated prose across multiple cards | Keep full detail in the single authoritative card; distill others to a stable conclusion | Single source of truth |
+| Repeated prose across cards | Full detail in one owning card; stable conclusion or 1-line pointer elsewhere | Single source of truth |
 
-Conversion must be shorter and information-preserving; if it gets longer, keep the original.
+Keep the original if conversion is not both shorter and lossless.
 
-## Safe to Delete vs. Must Keep
+## Safe to Delete
 
-- **Safe to delete**: product-brochure filler ("This module is responsible for..."), polite transitions ("it is worth noting that"), empty placeholders ("TBD", "None yet"), manual TOCs restating headings, obsolete symbols/diagrams contradicted by `HEAD`, and chronological diary logs of resolved one-off releases/migrations (keep the durable rule, drop the one-off UUID/checksum diary).
-- **Must keep**:
-  - Exact identifiers (`file:line`, class/method/table/field/config keys), concrete numbers/thresholds, boundary conditions, exceptions, safety invariants, causal "why" sentences, and executable verification commands.
-  - **Five detour-prevention categories** commonly mistaken for "prose filler":
-    1. **Post-rename / legacy compatibility invariants**: external IDs that intentionally retain an older name after rebranding (bundle IDs, signing/keychain accounts, config keys, legacy update feeds).
-    2. **Disproved test / verification shortcuts**: approaches proven not to work or to mask release-only failures (e.g., launch flags that do not actually switch appearance, debug builds omitting hardened runtime).
-    3. **Explicit absences & reference boundaries**: stating what does not exist (e.g., no global hotkey, no logging framework—inspect `stderr`) and cross-repo reference boundaries ("reuse API pattern only, do not copy domain behavior").
-    4. **OS / toolchain version floors & temporary workarounds**: minimum OS version fallbacks and compiler/packaging flags kept to avoid toolchain bugs, together with their removal condition.
-    5. **External / sandbox noise attributions & sequencing prerequisites**: upstream tool warnings or OS sandbox diagnostic flags that must not leak into production defaults, plus mandatory ordering rules (e.g., archiving a baseline tag and porting tests before retiring legacy code).
+Brochure filler, polite transitions, empty placeholders, manual TOCs restating headings, symbols/diagrams contradicted by `HEAD`, low-value code mirrors (trivial CRUD lists or exhaustive `Test*` inventories already covered by one runnable command), and chronological diary shells of resolved releases/migrations—**after** scanning them and promoting any durable regression invariant buried inside.
 
-## Five Mandatory Drift & Anti-Over-Compression Checks
+## Four Preservation Classes (Must Keep)
 
-Before finalizing any compaction, run `repomem lint [repo] --fix --check-loss` **and** inspect all deleted hunks (`git diff` `-` lines) against the pre-edit text:
+Compaction must preserve non-derivable knowledge that reading a single source file or running naive search cannot reveal:
 
-1. **Non-inferable anchors preserved (not symbol dumps)**: `PaymentService.CompleteOrder()` must not degrade into "payment completion logic", and never slash-, pipe-, or brace-abbreviate full env vars, constants, config keys, file paths, or CLI invocations (e.g., `FOO_A / B`, `app.window.origin.x / y / size`, `dir/a.sh / b.sh`, `dir/{a,b}.yml`, or `tool run --mode a|b` when modes carry distinct flags or semantics). Verify env/const, numeric threshold, and path anchors with `repomem lint --check-loss`, while keeping cards free of low-value symbol mirrors (e.g., exhaustive `Test*` inventories already covered by a single runnable test command).
-2. **Numbers & thresholds intact**: `timeout 30s` or `batch size 100` must not degrade into "may time out" or "batched".
-3. **Causal chains intact**: `because A, must B` must not lose `because A` (otherwise a future agent removes `B`).
-4. **Verification commands runnable**: real CLI/SQL/test commands must not degrade into "test the endpoint".
-5. **Anti-over-compression guard & deleted-hunk audit**: review every deleted prose block as a first-time agent to verify you did not silently trim detour-prevention items above or the four prose-disguised guardrails:
-   - **Anti-rationalization / anti-exemption guards** (e.g., "urgent hotfixes are not exempt from X", "do not extrapolate dark mode from light screenshots"),
-   - **Anti-scope-creep boundaries** (e.g., "do not refactor unrelated modules during this step"),
-   - **Cross-rule carve-outs** (explicit exceptions where rule B overrides rule A),
-   - **Lifecycle / concurrency safety guards** (e.g., "never ack before persistence", "check Paid before Expired"),
-   - **L0/L1 inline trap guards** (when sinking a full recipe to L2, keep the 1-line "never use X / X fails because Y" warning inline in the entry card—e.g., commonly misguessed CLI flags, APIs that silently fail to suppress prompts, or tempting shortcuts—so agents do not take the detour before opening L2).
+1. **Negative & Causal Knowledge**: Ruled-out dead ends, disproved test/verification shortcuts, explicit absences of a capability/tool, temporary OS/toolchain workarounds with their removal condition, and `because A, must B` rationale (dropping `A` invites future agents to delete `B`).
+2. **Hidden Contracts & Sequencing**: Cross-file or cross-repo invariants, intentional post-rename legacy compatibility IDs, mandatory execution or migration ordering, complete multi-phase state definitions (never leave dangling later-phase references), and external/sandbox noise attributions that must not leak into defaults.
+3. **Prose-Disguised Guardrails**: Clauses that look like commentary but govern agent discipline—anti-rationalization / anti-exemption rules, anti-scope-creep boundaries, cross-rule carve-outs (where rule B overrides rule A), lifecycle/concurrency ordering guards, and 1-line L0/L1 inline trap warnings for recipes sunk to L2.
+4. **Non-Inferable Anchors & Runnable Checks**: Exact literal env vars, constants, config keys, `HEAD`-valid paths, and CLI invocations with distinct semantics (never collapse them with `/`, `|`, or `{}`), numeric thresholds with units, and verbatim executable verification commands.
 
-If any of the five degraded, restore the exact information from the source code or pre-edit text—never keep compressing summaries of summaries.
+## Two-Layer Audit Before Closing
+
+1. **Mechanical (`repomem lint [repo] --fix --check-loss`)**: Catches dropped Class 4 anchors across edited and split cards. Verify each warning against `HEAD` before restoring so dead paths are never resurrected.
+2. **Semantic (`git diff` `-` lines across L0 and L2)**: Read every deleted hunk as a first-time agent to verify Classes 1–3 survived intact.
+
+If any class degraded, restore exact facts from source or pre-edit text—never keep compressing summaries of summaries.
