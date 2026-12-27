@@ -42,6 +42,14 @@ def _is_non_source_pointer(fpath: str) -> bool:
         return True
     return False
 FORBIDDEN_GUIDE_RE = re.compile(r"_GUIDE\.md$", re.IGNORECASE)
+BACKTICK_TOKEN_RE = re.compile(r"`([^`\n]+)`")
+LOSS_CONST_RE = re.compile(r"^[A-Z][A-Z0-9_]{4,}$")
+LOSS_THRESHOLD_RE = re.compile(r"(?<![A-Za-z0-9_])(\d+(?:\.\d+)?\s*(?:ms|sec|min|KiB|MiB|KB|MB|GB|px|s|h|%))(?![A-Za-z0-9_])")
+LOSS_CONST_IGNORE = {
+    "README", "HTTPS", "HTTP", "JSON", "HTML", "YAML", "TOML", "SQLITE",
+    "POSTGRES", "MYSQL", "ERROR", "WARN", "PASSED", "FAILED", "INFERRED",
+    "FACT", "ASCII", "UTF8", "REGEX", "STDIN", "STDOUT", "STDERR",
+}
 _SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build", "target", "__pycache__"}
 
 MANIFEST_FILENAME = ".repomem-manifest.json"
@@ -597,7 +605,87 @@ def _apply_unique_pointer_fixes(
     return fixed
 
 
-def run_lint(repo: Path, docs_root: Path | None = None, fix: bool = False) -> dict[str, Any]:
+def _extract_loss_identifiers(text: str, repo: Path) -> dict[str, set[str]]:
+    consts: set[str] = set()
+    paths: set[str] = set()
+    thresholds: set[str] = set()
+    for raw in BACKTICK_TOKEN_RE.findall(text):
+        tok = raw.strip()
+        if not tok or " " in tok:
+            continue
+        if LOSS_CONST_RE.match(tok) and tok not in LOSS_CONST_IGNORE:
+            consts.add(tok)
+        elif "/" in tok and not tok.startswith(("/", "http://", "https://", "~")):
+            clean = re.sub(r":\d+(?:-\d+)?$", "", tok)
+            if (repo / clean).exists():
+                paths.add(clean)
+    # Extract concrete numeric thresholds with units (skip fenced code blocks to avoid log noise)
+    prose_only = re.sub(r"```[\s\S]*?```", "", text)
+    for m in LOSS_THRESHOLD_RE.finditer(prose_only):
+        val = re.sub(r"\s+", "", m.group(1))
+        if val in {"0s", "0ms", "0px", "0%", "100%"}:
+            continue
+        thresholds.add(val)
+    return {"const": consts, "threshold": thresholds, "path": paths}
+
+
+def _check_dropped_identifiers(
+    repo: Path, root: Path, doc_files: list[Path], base_ref: str
+) -> list[dict[str, Any]]:
+    warnings: list[dict[str, Any]] = []
+    current_texts: dict[str, str] = {}
+    for dp in doc_files:
+        if ".repomem-notes" in dp.parts or ".xray-notes" in dp.parts:
+            continue
+        rel = str(dp.relative_to(root))
+        current_texts[rel] = dp.read_text(encoding="utf-8", errors="ignore")
+    combined_corpus = "\n".join(current_texts.values())
+    combined_compact = re.sub(r"\s+", "", combined_corpus)
+
+    rc_diff, diff_out, _ = run_cmd(["git", "diff", "--name-only", base_ref], cwd=root)
+    changed_rels = (
+        {line.strip() for line in diff_out.splitlines() if line.strip()}
+        if rc_diff == 0
+        else set(current_texts.keys())
+    )
+
+    for rel in sorted(changed_rels & current_texts.keys()):
+        new_text = current_texts[rel]
+        rc, old_text, _ = run_cmd(["git", "show", f"{base_ref}:{rel}"], cwd=root)
+        if rc != 0 or old_text == new_text:
+            continue
+        extracted = _extract_loss_identifiers(old_text, repo)
+        for kind, symbols in extracted.items():
+            if kind == "threshold":
+                missing = sorted(s for s in symbols if s not in combined_compact)
+            else:
+                missing = sorted(
+                    s for s in symbols
+                    if s not in combined_corpus
+                    and not (kind == "path" and s.startswith("docs/") and s.removeprefix("docs/") in combined_corpus)
+                )
+            if missing:
+                preview = ", ".join(missing[:12])
+                extra = f" (+{len(missing) - 12} more)" if len(missing) > 12 else ""
+                warnings.append({
+                    "doc": rel,
+                    "rule": "dropped_identifier",
+                    "kind": kind,
+                    "missing": missing,
+                    "message": (
+                        f"Dropped {len(missing)} {kind} identifier(s) vs {base_ref}: "
+                        f"{preview}{extra} (restore or verify intentionally retired)"
+                    ),
+                })
+    return warnings
+
+
+def run_lint(
+    repo: Path,
+    docs_root: Path | None = None,
+    fix: bool = False,
+    check_loss: str | None = None,
+) -> dict[str, Any]:
     """Validate L0/L1/L2 line caps, file:line pointers (backticked & bare, with --fix), links, manifest, and hygiene."""
     root = docs_root or repo
     doc_files: list[Path] = []
@@ -788,6 +876,9 @@ def run_lint(repo: Path, docs_root: Path | None = None, fix: bool = False) -> di
                         "merge thin/overlapping cards instead of writing one card per file"
                     ),
                 })
+
+    if check_loss:
+        warnings.extend(_check_dropped_identifiers(repo, root, doc_files, check_loss))
 
     return {
         "repo": str(repo.resolve()),

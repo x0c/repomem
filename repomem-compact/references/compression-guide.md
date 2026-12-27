@@ -32,7 +32,7 @@ Conversion must be shorter and information-preserving; if it gets longer, keep t
 
 Before finalizing any compaction, inspect your diff against the pre-edit text:
 
-1. **Exact identifiers preserved**: `PaymentService.CompleteOrder()` must not degrade into "payment completion logic".
+1. **Non-inferable anchors preserved (not symbol dumps)**: `PaymentService.CompleteOrder()` must not degrade into "payment completion logic", and never slash-abbreviate full env vars, constants, or file paths (e.g., `FOO_A / B` or `dir/a.sh / b.sh`). Verify env/const, numeric threshold, and path anchors with `repomem lint --check-loss`, while keeping cards free of low-value symbol mirrors (e.g., exhaustive `Test*` inventories already covered by a single runnable test command).
 2. **Numbers & thresholds intact**: `timeout 30s` or `batch size 100` must not degrade into "may time out" or "batched".
 3. **Causal chains intact**: `because A, must B` must not lose `because A` (otherwise a future agent removes `B`).
 4. **Verification commands runnable**: real CLI/SQL/test commands must not degrade into "test the endpoint".

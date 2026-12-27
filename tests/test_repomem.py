@@ -550,5 +550,60 @@ class TestLintAndDrift(unittest.TestCase):
             self.assertIn("VendorAdapter", arc.get("structural_map", {}).get("external_boundaries", []))
 
 
+    def test_lint_ipv4_port_not_dead_pointer_and_check_loss(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True)
+            subprocess.run(["git", "config", "user.name", "test"], cwd=str(repo), check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(repo), check=True)
+
+            (repo / "src").mkdir()
+            (repo / "src/app.py").write_text("def handle_req():\n    return 1\n", encoding="utf-8")
+            (repo / "src/other.py").write_text("X = 1\n", encoding="utf-8")
+            (repo / "docs").mkdir()
+            (repo / "AGENTS.md").write_text("# Repo\n- [Card](docs/card.md)\n", encoding="utf-8")
+            card = repo / "docs/card.md"
+            card.write_text(
+                "# Card\n"
+                "- Default listen: `127.0.0.1:18765` and `127.0.0.1:7681`\n"
+                "- Env: `MY_SECRET_TIMEOUT`, `MY_RETRY_LIMIT`\n"
+                "- Thresholds: quiet window 80ms, max payload 500KB, split 15 min\n"
+                "- Func: `handle_req()` guarded by `TestHandleReq`\n"
+                "- Source: `src/app.py` and `src/other.py`\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(repo), check=True)
+
+            # IPv4:port must not trigger dead_pointer_file
+            res0 = run_lint(repo)
+            self.assertTrue(res0["passed"], res0)
+            self.assertEqual(res0["error_count"], 0)
+
+            # Edit card: drop MY_SECRET_TIMEOUT, 80ms, src/other.py (should warn),
+            # drop TestHandleReq + handle_req() (should NOT nag),
+            # move 15min + 500KB into split card (should NOT warn)
+            (repo / "docs/mechanisms").mkdir()
+            (repo / "docs/mechanisms/split.md").write_text(
+                "# Split\n- Keep payload under 500KB and renew every 15min\n",
+                encoding="utf-8",
+            )
+            card.write_text(
+                "# Card\n"
+                "- Default listen: `127.0.0.1:18765`\n"
+                "- Env: `MY_RETRY_LIMIT`\n"
+                "- Source: `src/app.py`\n",
+                encoding="utf-8",
+            )
+            res = run_lint(repo, check_loss="HEAD")
+            self.assertTrue(res["passed"], res)
+            dropped = [w for w in res["warnings"] if w["rule"] == "dropped_identifier"]
+            by_kind = {w["kind"]: w["missing"] for w in dropped}
+            self.assertEqual(by_kind.get("const"), ["MY_SECRET_TIMEOUT"])
+            self.assertEqual(by_kind.get("threshold"), ["80ms"])
+            self.assertEqual(by_kind.get("path"), ["src/other.py"])
+            self.assertNotIn("test", by_kind)
+            self.assertNotIn("func", by_kind)
+
 if __name__ == "__main__":
     unittest.main()

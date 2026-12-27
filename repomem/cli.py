@@ -136,6 +136,14 @@ def build_parser() -> argparse.ArgumentParser:
     _add_repo_arg(s_ln)
     s_ln.add_argument("--docs-root", type=Path, default=None, help="Optional external docs root (for pilot runs)")
     s_ln.add_argument("--fix", action="store_true", help="Auto-fix unambiguous short/ellipsis file:line pointers in place")
+    s_ln.add_argument(
+        "--check-loss",
+        nargs="?",
+        const="HEAD",
+        default=None,
+        metavar="REF",
+        help="Warn on env/const, numeric threshold, or source-path anchors dropped vs git REF (default: HEAD)",
+    )
 
     # Deep recon
     s_pre = sub.add_parser(
@@ -337,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
         _emit("drift", res, args.format)
         return 0 if res.get("passed") else 1
     elif args.command == "lint":
-        res = run_lint(repo, docs_root=args.docs_root, fix=args.fix)
+        res = run_lint(repo, docs_root=args.docs_root, fix=args.fix, check_loss=args.check_loss)
         _emit("lint", res, args.format)
         return 0 if res["passed"] else 1
     elif args.command == "coverage":
